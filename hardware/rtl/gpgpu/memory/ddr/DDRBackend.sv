@@ -59,7 +59,8 @@ module DDRBackend
 
     //& =============================================
     //& Group former that selects one group per cycle
-    //& for either reading or writing
+    //& for either reading or writing, one cycle after
+    //& its first request becomes a candidate
     //& =============================================
     logic [NUM_REQ-1:0] cand, selected;
     logic push_rd, push_wr;
