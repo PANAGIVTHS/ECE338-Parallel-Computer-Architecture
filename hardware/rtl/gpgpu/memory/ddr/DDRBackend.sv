@@ -64,7 +64,9 @@ module DDRBackend
     //& =============================================
     logic [NUM_REQ-1:0] cand, selected;
     logic push_rd, push_wr;
-    ring_group_t group_address;
+    logic rd_beats, wr_beats; // the group pushed last cycle, with its beats
+    ring_group_t cmd_group;
+    ring_group_t group_address; // the held group, for the read hazard
     beat_t first_beat, last_beat;
     logic rd_ring_free, wr_ring_free;
     logic rd_hazard;
@@ -88,6 +90,9 @@ module DDRBackend
         .push_rd      (push_rd),
         .push_wr      (push_wr),
         .group_address(group_address),
+        .rd_cmd       (rd_beats),
+        .wr_cmd       (wr_beats),
+        .cmd_group    (cmd_group),
         .first_beat   (first_beat),
         .last_beat    (last_beat)
     );
@@ -131,6 +136,8 @@ module DDRBackend
         .wr_alloc     (wr_alloc),
         .push_wr      (push_wr),
         .group_address(group_address),
+        .wr_cmd       (wr_beats),
+        .cmd_group    (cmd_group),
         .first_beat   (first_beat),
         .last_beat    (last_beat),
         // DDR interface from requesters
@@ -206,7 +213,8 @@ module DDRBackend
         .slot_free    (o_rd_slot_free),
         .rd_alloc     (rd_alloc),
         .push_rd      (push_rd),
-        .group_address(group_address),
+        .rd_beats     (rd_beats),
+        .cmd_group    (cmd_group),
         .first_beat   (first_beat),
         .last_beat    (last_beat),
         // DDR interface from requesters
