@@ -12,7 +12,13 @@
 //     injected response, a write burst answers with the worst response of
 //     its beats and leaves memory unchanged;
 //   * a backdoor (write_word/read_word/clear) to preload texture data and
-//     read back framebuffer data, and handshake counters to check traffic.
+//     read back framebuffer data, and handshake counters to check traffic;
+//   * write visibility at B: a write burst changes memory only when its B
+//     handshakes, so a read served before that returns the old data, as AXI
+//     allows (it orders neither channel against the other);
+//   * B hold (hold_b/release_b/free_b): the bench withholds B responses to
+//     test what the master does while writes are unanswered, and a log of
+//     read burst addresses (ar_log) with the B count at each (ar_b_log).
 //
 // Responses return in issue order (the master uses one AXI ID). Write data
 // may arrive before its address. Every protocol violation the model can see
@@ -80,7 +86,15 @@ module AXI4SlaveMemory
     typedef struct {
         axi_b_t b;
         longint unsigned due;
+        int unsigned beats; // entries of commit_q this B makes visible
     } write_resp_t;
+
+    // A written beat waiting for its burst's B
+    typedef struct packed {
+        beat_index_t beat;
+        axi_data_t data;
+        axi_strb_t strb;
+    } commit_t;
 
     // Backdoor state, shared with the bench through the functions below.
     axi_data_t mem [beat_index_t];
@@ -92,7 +106,17 @@ module AXI4SlaveMemory
     axi_aw_t aw_q [$];
     axi_w_t w_q [$];
     write_resp_t b_q [$];
+    commit_t commit_q [$];
     read_burst_t ar_q [$];
+
+    // B hold: while b_hold, a B is presented only against b_release credits.
+    bit b_hold;
+    int unsigned b_release;
+
+    // Since the last clear(): each read burst's address and how many B
+    // handshakes had happened before its AR handshake
+    axi_addr_t ar_log [$];
+    int unsigned ar_b_log [$];
     int unsigned r_beat;
 
     longint unsigned cycle;
@@ -153,6 +177,24 @@ module AXI4SlaveMemory
         mem.delete();
         errors.delete();
         aw_count = 0; w_count = 0; b_count = 0; ar_count = 0; r_count = 0;
+        ar_log.delete();
+        ar_b_log.delete();
+    endfunction
+
+    // Withhold every B from now on, until release_b grants some or free_b.
+    function automatic void hold_b();
+        b_hold = 1'b1;
+        b_release = 0;
+    endfunction
+
+    // Let n more B responses through while held.
+    function automatic void release_b(input int unsigned n);
+        b_release += n;
+    endfunction
+
+    function automatic void free_b();
+        b_hold = 1'b0;
+        b_release = 0;
     endfunction
 
     // Word files (expected_generator.py): one '<byte address> <word>' hex pair
@@ -224,7 +266,8 @@ module AXI4SlaveMemory
 
     // No burst accepted and unanswered, and no data waiting for its address.
     function automatic bit idle();
-        return aw_q.size() == 0 && w_q.size() == 0 && b_q.size() == 0 && ar_q.size() == 0;
+        return aw_q.size() == 0 && w_q.size() == 0 && b_q.size() == 0 && ar_q.size() == 0
+            && commit_q.size() == 0;
     endfunction
 
     // ============================================================
@@ -281,13 +324,13 @@ module AXI4SlaveMemory
         return AXI_RESP_OKAY;
     endfunction
 
-    // Retire the oldest write once all its beats are here.
+    // Retire the oldest write once all its beats are here. A burst without
+    // errors queues its beats; its B handshake writes them (commit_b).
     function automatic void complete_write();
         axi_aw_t aw;
         axi_w_t w;
         axi_resp_t resp;
-        beat_index_t beat;
-        axi_data_t data;
+        int unsigned beats;
         aw = aw_q[0];
         if (w_q.size() < int'(aw.len) + 1)
             return;
@@ -300,16 +343,26 @@ module AXI4SlaveMemory
             if (w.last != (i == int'(aw.len)))
                 $fatal(1, "[ERROR] AXI slave W: WLAST=%b on beat %0d of %0d for addr=%h",
                        w.last, i, int'(aw.len) + 1, aw.addr);
-            if (resp == AXI_RESP_OKAY) begin
-                beat = beat_of(aw.addr) + beat_index_t'(i);
-                data = beat_at(beat);
-                for (int unsigned byte_lane = 0; byte_lane < BEAT_BYTES; byte_lane++)
-                    if (w.strb[byte_lane])
-                        data[byte_lane * 8 +: 8] = w.data[byte_lane * 8 +: 8];
-                mem[beat] = data;
-            end
+            if (resp == AXI_RESP_OKAY)
+                commit_q.push_back('{beat: beat_of(aw.addr) + beat_index_t'(i), data: w.data, strb: w.strb});
         end
-        b_q.push_back('{b: '{id: aw.id, resp: resp}, due: due_after_latency()});
+        beats = resp == AXI_RESP_OKAY ? int'(aw.len) + 1 : 0;
+        b_q.push_back('{b: '{id: aw.id, resp: resp}, due: due_after_latency(), beats: beats});
+    endfunction
+
+    // The oldest B handshakes: its burst's beats become visible.
+    function automatic void commit_b();
+        commit_t c;
+        axi_data_t data;
+        for (int unsigned i = 0; i < b_q[0].beats; i++) begin
+            c = commit_q.pop_front();
+            data = beat_at(c.beat);
+            for (int unsigned byte_lane = 0; byte_lane < BEAT_BYTES; byte_lane++)
+                if (c.strb[byte_lane])
+                    data[byte_lane * 8 +: 8] = c.data[byte_lane * 8 +: 8];
+            mem[c.beat] = data;
+        end
+        void'(b_q.pop_front());
     endfunction
 
     // ============================================================
@@ -318,7 +371,9 @@ module AXI4SlaveMemory
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            aw_q.delete(); w_q.delete(); b_q.delete(); ar_q.delete();
+            aw_q.delete(); w_q.delete(); b_q.delete(); ar_q.delete(); commit_q.delete();
+            b_hold = 1'b0;
+            b_release = 0;
             r_beat <= 0;
             cycle <= 0;
             rand_state = SEED;
@@ -360,6 +415,8 @@ module AXI4SlaveMemory
             if (axi.ar_valid && axi.ar_ready) begin
                 check_burst("AR", axi.ar);
                 ar_q.push_back('{ar: axi.ar, due: due_after_latency()});
+                ar_log.push_back(axi.ar.addr);
+                ar_b_log.push_back(b_count);
                 ar_count++;
             end
             while (aw_q.size() != 0 && w_q.size() > int'(aw_q[0].len))
@@ -371,11 +428,15 @@ module AXI4SlaveMemory
 
             // B: one response per burst, held until BREADY
             if (axi.b_valid && axi.b_ready) begin
-                void'(b_q.pop_front());
+                commit_b();
                 b_count++;
             end
             if (!axi.b_valid || axi.b_ready) begin
-                if (b_q.size() != 0 && b_q[0].due <= cycle && chance(VALID_PCT)) begin
+                // The entry after the one just taken (popped above)
+                if (b_q.size() != 0 && b_q[0].due <= cycle && chance(VALID_PCT)
+                        && (!b_hold || b_release != 0)) begin
+                    if (b_hold)
+                        b_release--;
                     axi.b_valid <= 1'b1;
                     axi.b <= b_q[0].b;
                 end else begin
