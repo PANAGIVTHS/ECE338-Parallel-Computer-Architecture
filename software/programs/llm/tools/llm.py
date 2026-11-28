@@ -4,6 +4,7 @@
   llm.py export  <checkpoint.bin> <tokenizer.bin> <weights.bin>
   llm.py generate <weights.bin> [--float <checkpoint.bin> <tokenizer.bin>] [-n N] [-p PROMPT]
   llm.py compare  <checkpoint.bin> <tokenizer.bin> <weights.bin> [-n N]
+  llm.py check    <weights.bin> <trace.bin>
 
 `compare` runs the float model greedily, feeds the same tokens to the integer
 model, and reports how often their next-token choices agree and how far the
@@ -104,6 +105,46 @@ def cmd_compare(a):
           f"{same} of {min(len(toks), len(own))} tokens equal")
 
 
+def read_trace(path: str):
+    """trace.bin from host.c: records of a 32-byte name, a word count and int32 words."""
+    raw = Path(path).read_bytes()
+    out, pos = [], 0
+    while pos < len(raw):
+        name = raw[pos:pos + 32].split(b"\0")[0].decode()
+        n = int.from_bytes(raw[pos + 32:pos + 36], "little")
+        out.append((name, np.frombuffer(raw, "<i4", n, pos + 36).astype(np.int64)))
+        pos += 36 + 4 * n
+    return out
+
+
+def cmd_check(a):
+    """Every buffer the GPU traced must equal the integer reference, word for word."""
+    m = intmodel.IntModel(a.weights)
+    recs = read_trace(a.trace)
+    tok, pos, i, checked = 1, 0, 0, 0
+    while i < len(recs):
+        m.forward(tok, pos, keep=True)
+        want = m.trace
+        while i < len(recs):
+            name, got = recs[i]
+            i += 1
+            ref = want.get(name)
+            if ref is None:
+                sys.exit(f"token {pos}: the reference has no buffer {name!r}")
+            if got.shape != ref.shape or not np.array_equal(got, ref):
+                bad = np.nonzero(got != ref)[0] if got.shape == ref.shape else []
+                where = f"{len(bad)} of {ref.shape[0]} words differ, first at [{bad[0]}]: GPU {got[bad[0]]}, " \
+                        f"reference {ref[bad[0]]}" if len(bad) else f"length {got.shape[0]} vs {ref.shape[0]}"
+                print(f"MISMATCH at token {pos} in {name}: {where}")
+                sys.exit(1)
+            checked += 1
+            if name == "token":
+                tok = int(got[0])
+                break
+        pos += 1
+    print(f"OK: {checked} buffers of {pos} tokens equal the integer reference word for word")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -121,8 +162,11 @@ def main():
     c.add_argument("tokenizer")
     c.add_argument("weights")
     c.add_argument("-n", type=int, default=200)
+    k = sub.add_parser("check")
+    k.add_argument("weights")
+    k.add_argument("trace")
     a = ap.parse_args()
-    {"export": cmd_export, "generate": cmd_generate, "compare": cmd_compare}[a.cmd](a)
+    {"export": cmd_export, "generate": cmd_generate, "compare": cmd_compare, "check": cmd_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

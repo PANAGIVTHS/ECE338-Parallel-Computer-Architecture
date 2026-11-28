@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 MAGIC = 0x514D4C4C  # "LLMQ"
-VERSION = 1
+VERSION = 2
 HEADER_WORDS = 64
 ALIGN = 128         # one DDR burst group
 G_FRAC = 12         # RMSNorm gains
@@ -79,8 +79,11 @@ def sigmoid_table() -> np.ndarray:
     return np.array([round(65536 / (1.0 + math.exp(-(-8.0 + i / 16)))) for i in range(257)], np.int64)
 
 
-def rope_table(seq: int, hs: int) -> tuple[np.ndarray, np.ndarray]:
-    j = np.arange(hs // 2)
+def rope_table(seq: int, hs: int, dim: int) -> tuple[np.ndarray, np.ndarray]:
+    """cos/sin per position and per pair p of a whole q vector (pair p rotates
+    elements 2p, 2p+1 with frequency index (2p mod hs) / 2), so a kernel indexes
+    it by pair without a per-lane modulo; the first kv_dim / 2 serve k."""
+    j = (np.arange(dim // 2) * 2 % hs) // 2
     freq = 1.0 / (10000.0 ** ((2 * j) / hs))
     ang = np.arange(seq)[:, None] * freq[None, :]
     one = 1 << ROPE_FRAC
@@ -131,11 +134,11 @@ def gemv(q_w: np.ndarray, wm: np.ndarray, ew: int, xq: np.ndarray, s_m: int, s_x
     return check32(rsr(acc * c, ew + s_x - 47), "gemv output")
 
 
-def rope(v: np.ndarray, cos_p: np.ndarray, sin_p: np.ndarray, hs: int) -> np.ndarray:
+def rope(v: np.ndarray, cos_p: np.ndarray, sin_p: np.ndarray) -> np.ndarray:
     out = v.copy()
     a, b = v[0::2], v[1::2]
-    j = (np.arange(0, v.shape[0], 2) % hs) // 2
-    c, s = cos_p[j], sin_p[j]
+    n = a.shape[0]
+    c, s = cos_p[:n], sin_p[:n]
     out[0::2] = check32(rsr(a * c - b * s, ROPE_FRAC), "rope")
     out[1::2] = check32(rsr(a * s + b * c, ROPE_FRAC), "rope")
     return out
@@ -247,8 +250,8 @@ def export(cfg, w, tok, path: str | Path) -> dict:
         rms.append(put(gq(w.rms_ffn[l]).astype("<i4").tobytes()))
     rms.append(put(gq(w.rms_final).astype("<i4").tobytes()))
     rms_off = put(np.array(rms, "<u4").tobytes())
-    cos, sin = rope_table(S, HS)
-    rope_off = put(np.stack([cos, sin], axis=2).astype("<i4").tobytes())   # [pos][j][cos, sin]
+    cos, sin = rope_table(S, HS, D)
+    rope_off = put(np.stack([cos, sin], axis=2).astype("<i4").tobytes())   # [pos][pair][cos, sin]
     exp_off = put(exp2_table().astype("<i4").tobytes())
     sig_off = put(sigmoid_table().astype("<i4").tobytes())
     offs, data = [], bytearray()
@@ -301,7 +304,7 @@ class IntModel:
             self.mats.append(Matrix(q, words(s_off, rows), ew))
         rt = np.frombuffer(raw, "<u4", 2 * self.L + 1, h[H_RMS_TABLE]).tolist()
         self.rms = [words(o, self.D) for o in rt]
-        rope = words(h[H_ROPE], self.S * (self.HS // 2) * 2).reshape(self.S, self.HS // 2, 2)
+        rope = words(h[H_ROPE], self.S * (self.D // 2) * 2).reshape(self.S, self.D // 2, 2)
         self.cos, self.sin = rope[:, :, 0], rope[:, :, 1]
         self.exp_t, self.sig_t = words(h[H_EXP], 257), words(h[H_SIG], 257)
         offs = np.frombuffer(raw, "<u4", self.V + 1, h[H_TOK]).tolist()
@@ -326,15 +329,26 @@ class IntModel:
         return check32(rsr(m.q[tok] * c, m.ew + 30 - 47), "embedding")
 
     def forward(self, tok: int, pos: int, keep: bool = False) -> np.ndarray:
+        """One token. With keep, self.trace gets every intermediate buffer, in
+        the order and with the names the device trace uses (host.c)."""
         hs, kvmul = self.HS, self.NH // self.NKV
+        tr = self.trace = {} if keep else {}
+
+        def rec(name, *vals):
+            if keep:
+                tr[name] = np.array(np.concatenate([np.atleast_1d(np.asarray(v, np.int64)) for v in vals]))
+
         x = self.embed(tok)
-        tr = self.trace if keep else {}
-        tr["x0"] = x
+        rec("embed", x)
         for l in range(self.L):
             xq, sm, sx = rmsnorm_quant(x, self.rms[2 * l])
-            q = rope(self.mv(self.mat(l, WQ), xq, sm, sx), self.cos[pos], self.sin[pos], hs)
-            k = rope(self.mv(self.mat(l, WK), xq, sm, sx), self.cos[pos], self.sin[pos], hs)
+            rec(f"L{l}.norm_att", xq, sm, sx)
+            q = rope(self.mv(self.mat(l, WQ), xq, sm, sx), self.cos[pos], self.sin[pos])
+            k = rope(self.mv(self.mat(l, WK), xq, sm, sx), self.cos[pos], self.sin[pos])
             v = self.mv(self.mat(l, WV), xq, sm, sx)
+            rec(f"L{l}.q", q)
+            rec(f"L{l}.k", k)
+            rec(f"L{l}.v", v)
             self.kc[l, pos], self.vc[l, pos] = k, v
             att = np.zeros(self.D, np.int64)
             for h in range(self.NH):
@@ -342,15 +356,26 @@ class IntModel:
                 sl, ks = slice(h * hs, (h + 1) * hs), slice(kh * hs, (kh + 1) * hs)
                 att[sl], _ = attention_head(q[sl], self.kc[l, :pos + 1, ks], self.vc[l, :pos + 1, ks],
                                             self.isq, self.exp_t)
+            rec(f"L{l}.att", att)
             aq, sm, sx = plain_quant(att)
+            rec(f"L{l}.quant_att", aq, sm, sx)
             x = check32(x + self.mv(self.mat(l, WO), aq, sm, sx), "residual")
+            rec(f"L{l}.x_att", x)
             xq, sm, sx = rmsnorm_quant(x, self.rms[2 * l + 1])
+            rec(f"L{l}.norm_ffn", xq, sm, sx)
             h1 = self.mv(self.mat(l, W1), xq, sm, sx)
             h3 = self.mv(self.mat(l, W3), xq, sm, sx)
-            gq, sm, sx = plain_quant(swiglu(h1, h3, self.sig_t))
+            rec(f"L{l}.h1", h1)
+            rec(f"L{l}.h3", h3)
+            g = swiglu(h1, h3, self.sig_t)
+            rec(f"L{l}.swiglu", g)
+            gq, sm, sx = plain_quant(g)
+            rec(f"L{l}.quant_ffn", gq, sm, sx)
             x = check32(x + self.mv(self.mat(l, W2), gq, sm, sx), "residual")
-            tr[f"x{l + 1}"] = x
+            rec(f"L{l}.x_ffn", x)
         xq, sm, sx = rmsnorm_quant(x, self.rms[2 * self.L])
+        rec("norm_final", xq, sm, sx)
         logits = self.mv(self.mats[0], xq, sm, sx)
-        tr["logits"] = logits
+        rec("logits", logits)
+        rec("token", int(np.argmax(logits)))
         return logits
