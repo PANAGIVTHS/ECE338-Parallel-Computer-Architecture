@@ -88,7 +88,7 @@ package ControlPkg;
     (* host *) typedef enum logic [3:0] {
         FAULT_NONE         = 4'd0,
         FAULT_MEMORY       = 4'd1, // a kernel access failed: see kinds and FAULT_LANES
-        FAULT_POSTED_WRITE = 4'd2, // reserved: posted DDR write error (lane unknown)
+        FAULT_POSTED_WRITE = 4'd2, // a posted DDR write's B failed: see kinds; lane and PC unknown
         FAULT_FATAL        = 4'd3  // the memory subsystem locked up: see fatal; needs a reset
     } fault_cause_t;
     (* host *) localparam int unsigned FAULT_KINDS_LSB = 4;

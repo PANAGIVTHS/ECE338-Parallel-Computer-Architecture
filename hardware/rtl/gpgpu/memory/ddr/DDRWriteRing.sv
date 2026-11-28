@@ -37,10 +37,18 @@ module DDRWriteRing
     // For write assembler
     output beat_t w_wbeat, // Beat within the group (first + sent beats)
     output ring_index_t w_slot, // Current slot sending its burst (W channel)
-    // For DDR interface
-    output logic [NUM_REQ-1:0] wr_bdone, // (B channel)
-    output axi_resp_t[NUM_REQ-1:0] wr_bresp, // (B channel)
-    
+    // For DDR interface: the member's slot has sent its last W beat. Writes
+    // are posted: the lanes go on before B, which only retires the slot.
+    output logic [NUM_REQ-1:0] wr_done,
+
+    // Read hazard: a live slot (pushed, B not yet arrived) writes the group
+    // the former is forming now (group_address). AXI orders neither a read
+    // after a write nor the other way round, so such a read must wait for B.
+    output logic rd_hazard,
+    // A B with an error, as its status (ST_OK otherwise): the posted write
+    // failed after its lanes went on, so no lane can take it
+    output mem_status_t wr_error,
+
     // State
     output logic busy,
     output logic fatal,
@@ -64,10 +72,12 @@ module DDRWriteRing
     end
 
     typedef struct packed {
+        ring_group_t group; // the group it writes
         beat_t first; //first beat
         beat_t len; // last - first
-        logic b_done; 
-        axi_resp_t bresp;
+        logic live; // pushed, B not yet arrived: reads of group must wait
+        logic w_done; // last W beat sent: its members may respond
+        logic b_done;
     } wr_slot_t;
 
     //& =============================================
@@ -183,17 +193,23 @@ module DDRWriteRing
         end else begin
             if (push_wr) begin
                 slot[alloc_idx] <= '{
+                    group: group_address,
                     first: first_beat,
                     len: length,
-                    b_done: 1'b0,
-                    bresp: AXI_RESP_OKAY
+                    live: 1'b1,
+                    w_done: 1'b0,
+                    b_done: 1'b0
                 };
             end
+            if (w_fire & w_last) begin
+                slot[w_idx].w_done <= 1'b1;
+            end
             if (b_fire) begin
+                slot[b_idx].live <= 1'b0;
                 slot[b_idx].b_done <= 1'b1;
-                slot[b_idx].bresp <= b_resp;
             end
             if (pop) begin
+                slot[head_idx].w_done <= 1'b0;
                 slot[head_idx].b_done <= 1'b0;
             end
         end
@@ -215,9 +231,17 @@ module DDRWriteRing
     assign wr_alloc = ring_index_t'(alloc_idx);
 
     for (genvar i = 0; i < NUM_REQ; i++) begin : wr_response
-        assign wr_bdone[i] = wr_members[i] & slot[wr_slot_idx_t'(idx[i])].b_done;
-        assign wr_bresp[i] = slot[wr_slot_idx_t'(idx[i])].bresp;
+        assign wr_done[i] = wr_members[i] & slot[wr_slot_idx_t'(idx[i])].w_done;
     end
+
+    always_comb begin
+        rd_hazard = 1'b0;
+        for (int unsigned i = 0; i < WR_DEPTH; i++) begin
+            rd_hazard |= slot[i].live & (slot[i].group == group_address);
+        end
+    end
+
+    assign wr_error = b_fire ? axiToMemStatus(b_resp) : ST_OK;
 
     assign busy = ~empty;
     assign free = ~full & (~aw_cmd.valid | aw_ready);

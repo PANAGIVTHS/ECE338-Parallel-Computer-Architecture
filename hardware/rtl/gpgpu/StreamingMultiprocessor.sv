@@ -23,6 +23,9 @@ module StreamingMultiprocessor
 
     // Fault capture: sticky until the SM reset at START
     output logic o_fault,
+    // A posted DDR write's B error (ST_OK otherwise): a fault with no lane
+    // and no PC
+    input mem_status_t i_wr_error,
     output logic [NUM_CORES-1:0] o_fault_lanes,
     output mem_status_kinds_t o_fault_kinds,
     output pc_t o_fault_pc,
@@ -201,6 +204,11 @@ module StreamingMultiprocessor
         end
     end
 
+    logic wr_fault;
+    mem_status_kinds_t wr_kinds;
+    assign wr_fault = i_wr_error != ST_OK;
+    assign wr_kinds = wr_fault ? mem_status_kinds_t'(1) << (i_wr_error - mem_status_t'(1)) : '0;
+
     logic fault_q;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
@@ -210,7 +218,10 @@ module StreamingMultiprocessor
             o_fault_pc <= pc_t'(INITIAL_PC);
         end else begin
             o_fault_lanes <= o_fault_lanes | lane_fault;
-            o_fault_kinds <= o_fault_kinds | lane_kinds;
+            o_fault_kinds <= o_fault_kinds | lane_kinds | wr_kinds;
+            if (wr_fault) begin
+                fault_q <= 1'b1;
+            end
             if ((|lane_fault) && !fault_q) begin
                 fault_q <= 1'b1;
                 // Lockstep: every lane is at the same instruction.
@@ -219,7 +230,7 @@ module StreamingMultiprocessor
         end
     end
 
-    assign o_fault = fault_q || (|lane_fault);
+    assign o_fault = fault_q || (|lane_fault) || wr_fault;
 
     //& ===============
     //& PERFORMANCE COUNTERS

@@ -164,7 +164,11 @@ module CSRBank
     end
 
     fault_cause_t fault_cause;
-    assign fault_cause = i_fatal ? FAULT_FATAL : i_fault ? FAULT_MEMORY : FAULT_NONE;
+    // A lane fault always names a lane; a posted DDR write's B error has none
+    // (the lanes went on at the last W beat). With both, the lanes win.
+    assign fault_cause = i_fatal ? FAULT_FATAL
+                       : i_fault ? (|i_fault_lanes ? FAULT_MEMORY : FAULT_POSTED_WRITE)
+                       : FAULT_NONE;
 
     word_t fault_info;
     assign fault_info = word_t'(fault_cause)

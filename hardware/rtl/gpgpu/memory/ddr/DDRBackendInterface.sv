@@ -16,8 +16,7 @@ interface DDRBackendInterface;
     // Write
     logic wr_member; // is_wr_member
     logic wr_take; // wr_ready
-    logic wr_bdone; // wr_valid
-    axi_resp_t wr_bresp; // wr_status
+    logic wr_done; // wr_valid: the slot's last W beat is sent (posted write)
 
     modport requester (
         output cand,
@@ -29,8 +28,7 @@ interface DDRBackendInterface;
 
         input accept,
         input rd_sel,
-        input wr_bdone,
-        input wr_bresp
+        input wr_done
     );
 
     modport responder (
@@ -43,8 +41,7 @@ interface DDRBackendInterface;
 
         output accept,
         output rd_sel,
-        output wr_bdone,
-        output wr_bresp
+        output wr_done
     );
 
 endinterface
