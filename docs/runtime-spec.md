@@ -381,9 +381,10 @@ launches, the host passes `gpgpu_symbol_address(symbol)`.
 
 1. **Branches must be uniform.** Until divergence is implemented all lanes follow lane 0. The CUDA idiom
    `if (i < n)` is not uniform when `n` is not a multiple of 32. Round `n` up and pad the buffers.
-2. **No division, remainder or high multiply.** The compiler emits them for `/`, `%` and 64-bit products, also when
-   dividing by many constants. Only `mul` is implemented. The module builder rejects code with other M instructions.
-   High multiply is expected soon (#31).
+2. **No division or remainder by a variable.** Of the M extension the core implements `mul`, `mulh`, `mulhsu` and
+   `mulhu` (#31): 64-bit products work, and at `-O2` GCC turns `/` and `%` by a constant into a high multiply and
+   shifts. A divisor that is not a constant, or `-Os`, emits `div`, `divu`, `rem` or `remu`, and the module builder
+   rejects them.
 3. No floating point.
 4. 128 bytes of stack per lane. Large arrays and recursion are not possible.
 5. Jump tables are off by default (`-fno-jump-tables`) *(exists)*.

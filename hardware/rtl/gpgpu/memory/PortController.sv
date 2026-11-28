@@ -116,7 +116,7 @@ module PortController
             end
 
             DDR_WR: begin
-                if (i_rsp_ready && ddr_if.wr_bdone) begin
+                if (i_rsp_ready && ddr_if.wr_done) begin
                     next_state = IDLE;
                 end
             end
@@ -156,10 +156,12 @@ module PortController
                 ddr_if.rd_member = 1'b1;
             end
 
+            // Posted: the store completes once its slot's last W beat is
+            // sent, always ST_OK. B errors arrive later as a posted-write
+            // fault with no lane.
             DDR_WR: begin
-                rsp.status = axiToMemStatus(ddr_if.wr_bresp);
-                o_rsp_valid = ddr_if.wr_bdone;
-                ddr_if.wr_take = ddr_if.wr_bdone & i_rsp_ready;
+                o_rsp_valid = ddr_if.wr_done;
+                ddr_if.wr_take = ddr_if.wr_done & i_rsp_ready;
                 ddr_if.wr_member = 1'b1;
             end
 

@@ -19,6 +19,9 @@ module DDRBackend
     output ring_index_t o_alloc,
 
     output logic o_busy,
+    // A posted write's B error as its status (ST_OK otherwise). The lanes
+    // went on at their last W beat, so no lane can take it.
+    output mem_status_t o_wr_error,
     // Performance counters: the write ring has a free slot, a slot's beats
     // wait for W, slots occupied, and bursts sent whose B has not arrived
     output logic o_wr_slot_free,
@@ -43,15 +46,13 @@ module DDRBackend
     //& Signal expansions from DDR interface
     //& =============================================
     ring_index_t[NUM_REQ-1:0] idx;
-    logic [NUM_REQ-1:0] wr_take, wr_bdone;
-    axi_resp_t[NUM_REQ-1:0] wr_bresp;
+    logic [NUM_REQ-1:0] wr_take, wr_done;
     logic [NUM_REQ-1:0] rd_take, rd_sel;
 
     for (genvar i = 0; i < NUM_REQ; i++) begin: ddr_expand
         assign idx[i] = ddr_if[i].idx;
         assign wr_take[i] = ddr_if[i].wr_take;
-        assign ddr_if[i].wr_bdone = wr_bdone[i];
-        assign ddr_if[i].wr_bresp = wr_bresp[i];
+        assign ddr_if[i].wr_done = wr_done[i];
         assign rd_take[i] = ddr_if[i].rd_take;
         assign ddr_if[i].rd_sel = rd_sel[i];
     end
@@ -65,6 +66,7 @@ module DDRBackend
     ring_group_t group_address;
     beat_t first_beat, last_beat;
     logic rd_ring_free, wr_ring_free;
+    logic rd_hazard;
 
     for (genvar i = 0; i < NUM_REQ; i++) begin: cand_expand
         assign cand[i] = ddr_if[i].cand;
@@ -74,10 +76,13 @@ module DDRBackend
     DDRGroupFormer #(
         .NUM_REQ(NUM_REQ)
      ) ddrGroupFormer (
+        .clk          (clk),
+        .rst_n        (rst_n),
         .cand         (cand),
         .req          (req),
         .rd_ring_free (rd_ring_free),
         .wr_ring_free (wr_ring_free),
+        .rd_hazard    (rd_hazard),
         .accept       (selected),
         .push_rd      (push_rd),
         .push_wr      (push_wr),
@@ -132,8 +137,10 @@ module DDRBackend
         .idx          (idx),
         .wr_take      (wr_take),
         // DDR interface to requesters
-        .wr_bdone     (wr_bdone),
-        .wr_bresp     (wr_bresp),
+        .wr_done      (wr_done),
+        // Posted writes: read hazard, B error
+        .rd_hazard    (rd_hazard),
+        .wr_error     (o_wr_error),
         // For write assembler 
         .w_wbeat      (w_wbeat), // Current beat: first_beat + current
         .w_slot       (w_slot), // Slot index serving the W channel

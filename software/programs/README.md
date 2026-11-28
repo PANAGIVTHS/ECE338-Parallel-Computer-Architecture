@@ -65,7 +65,7 @@ The build scans the kernels (`<program>:kernels`), generates their entry code
 and launch functions, links the kernels and turns them into the module
 (`<program>:module`), which the host program carries. It stops on what the
 hardware cannot run: a parameter that is not a pointer or an integer of at
-most 32 bits, a division or high multiply, a call chain deeper than the lane's
+most 32 bits, a division or remainder, a call chain deeper than the lane's
 128-byte stack, an initializer on a shared variable. Generated files, in
 `<build-root>/software/programs/<program>/`:
 

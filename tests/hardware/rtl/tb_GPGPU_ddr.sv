@@ -78,6 +78,76 @@ module tb_GPGPU_ddr
         end
     endtask
 
+    // Waits up to max_cycles for at least n read bursts (AR handshakes);
+    // returns whether they came.
+    task automatic wait_reads(input int unsigned n, input int unsigned max_cycles, output bit reached);
+        int unsigned waited;
+        waited = 0;
+        while (ddr_mem.ar_count < n && waited < max_cycles) begin
+            @(posedge clk_in);
+            waited++;
+        end
+        reached = ddr_mem.ar_count >= n;
+    endtask
+
+    // Waits up to max_cycles for at least n W beats.
+    task automatic wait_w_beats(input int unsigned n, input int unsigned max_cycles);
+        int unsigned waited;
+        waited = 0;
+        while (ddr_mem.w_count < n && waited < max_cycles) begin
+            @(posedge clk_in);
+            waited++;
+        end
+        if (ddr_mem.w_count < n) begin
+            $display("  [ERROR] only %0d W beats after %0d cycles, expected %0d", ddr_mem.w_count, max_cycles, n);
+            errors = errors + 1;
+        end
+    endtask
+
+    // Waits up to max_cycles for at least n B handshakes.
+    task automatic wait_b(input int unsigned n, input int unsigned max_cycles);
+        int unsigned waited;
+        waited = 0;
+        while (ddr_mem.b_count < n && waited < max_cycles) begin
+            @(posedge clk_in);
+            waited++;
+        end
+        if (ddr_mem.b_count < n) begin
+            $display("  [ERROR] only %0d B responses after %0d cycles, expected %0d", ddr_mem.b_count, max_cycles, n);
+            errors = errors + 1;
+        end
+    endtask
+
+    function automatic void expect_ar_count(input string name, input int unsigned want);
+        if (ddr_mem.ar_count != want) begin
+            $display("  [ERROR] %0s: %0d read bursts so far, expected %0d", name, ddr_mem.ar_count, want);
+            errors = errors + 1;
+        end
+    endfunction
+
+    // Read burst k was issued after at least (or_after = 1) / before
+    // (or_after = 0) b B responses.
+    function automatic void expect_ar_order(input string name, input int unsigned k,
+                                            input int unsigned b, input bit after);
+        if (k >= ddr_mem.ar_b_log.size()) begin
+            $display("  [ERROR] %0s: no read burst %0d", name, k);
+            errors = errors + 1;
+        end else if (after ? ddr_mem.ar_b_log[k] < b : ddr_mem.ar_b_log[k] >= b) begin
+            $display("  [ERROR] %0s: read burst %0d went out after %0d B responses, expected %0s %0d",
+                     name, k, ddr_mem.ar_b_log[k], after ? "at least" : "fewer than", b);
+            errors = errors + 1;
+        end
+    endfunction
+
+    function automatic logic [31:0] rv_srli(input int rd, input int rs1, input int shamt);
+        return {7'd0, 5'(shamt), 5'(rs1), 3'b101, 5'(rd), 7'b0010011};
+    endfunction
+
+    // Cycles a held B is kept back while the bench checks a load stays put
+    localparam int unsigned HOLD_CYCLES = 200;
+    // Cycles allowed for traffic that must happen while B is held
+    localparam int unsigned WAIT_CYCLES = 2000;
+
     // ceil(bytes / GROUP_BYTES): bursts for a contiguous, group-aligned span
     function automatic int unsigned groups(input int unsigned bytes);
         return (bytes + GROUP_BYTES - 1) / GROUP_BYTES;
@@ -346,27 +416,230 @@ module tb_GPGPU_ddr
         expect_reads("copy loop", LOOP_ITERATIONS * groups(LANE_BYTES));
         expect_bursts("copy loop", LOOP_ITERATIONS * groups(LANE_BYTES));
 
+
         // --------------------------------------------------------
-        // SLVERR on a burst reaches every member and leaves memory unchanged
+        // Posted writes (docs/posted-writes-spec.md). A store's lanes go
+        // on at its last W beat; a load of a group a store still owes B
+        // for waits for that B. The model makes a write visible only at
+        // its B, so a load that went out early would read the old data.
+        // The bench withholds B (hold_b) to check what waits and what not.
+        // x5: this lane's word of G, x6: lane * 4, x10: destination word.
+        // --------------------------------------------------------
+        $display("\n[INFO] ---> Posted write, then a load of the same group");
+        ddr_mem.clear();
+        base = GMEM_BASE + 'h80000;
+        dst = FB1_BASE + 'h60000;
+        for (int lane = 0; lane < NUM_CORES; lane++)
+            ddr_mem.write_word(base + 4 * lane, 32'hDEAD_0000 | 32'(lane));
+        ddr_mem.hold_b();
+        fork
+            run_kernel('{
+                rv_lui(5, base),
+                rv_slli(6, 31, 2),
+                rv_add(5, 5, 6),
+                rv_addi(7, 31, 'h300),
+                rv_sw(7, 5, 0),
+                rv_lw(8, 5, 0),
+                rv_addi(8, 8, 1),
+                rv_lui(10, dst),
+                rv_add(10, 10, 6),
+                rv_sw(8, 10, 0),
+                rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
+            });
+            begin
+                wait_w_beats(groups(LANE_BYTES) * GROUP_BYTES / 8, WAIT_CYCLES);
+                repeat (HOLD_CYCLES) @(posedge clk_in);
+                expect_ar_count("same group, B held", 0);
+                ddr_mem.free_b();
+            end
+        join
+        expect_clean("same group");
+        for (int lane = 0; lane < NUM_CORES; lane++)
+            expect_mem("same group", dst + 4 * lane, 32'(lane + 'h300) + 1);
+        expect_ar_order("same group", 0, 1, 1'b1);
+
+        $display("\n[INFO] ---> Posted write, then a load of another group");
+        ddr_mem.clear();
+        base = GMEM_BASE + 'h81000;
+        src = GMEM_BASE + 'h82000;
+        dst = FB1_BASE + 'h61000;
+        for (int lane = 0; lane < NUM_CORES; lane++)
+            ddr_mem.write_word(src + 4 * lane, 32'hE000_0000 | 32'(lane));
+        ddr_mem.hold_b();
+        fork
+            run_kernel('{
+                rv_lui(5, base),
+                rv_slli(6, 31, 2),
+                rv_add(5, 5, 6),
+                rv_addi(7, 31, 'h300),
+                rv_sw(7, 5, 0),
+                rv_lui(11, src),
+                rv_add(11, 11, 6),
+                rv_lw(8, 11, 0),
+                rv_addi(8, 8, 1),
+                rv_lui(10, dst),
+                rv_add(10, 10, 6),
+                rv_sw(8, 10, 0),
+                rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
+            });
+            begin
+                bit reached;
+                wait_reads(1, WAIT_CYCLES, reached);
+                if (!reached) begin
+                    $display("  [ERROR] other group: the load waited for an unrelated B");
+                    errors = errors + 1;
+                end
+                ddr_mem.free_b();
+            end
+        join
+        expect_clean("other group");
+        for (int lane = 0; lane < NUM_CORES; lane++) begin
+            expect_mem("other group", dst + 4 * lane, (32'hE000_0000 | 32'(lane)) + 1);
+            expect_mem("other group (store)", base + 4 * lane, 32'(lane + 'h300));
+        end
+        expect_ar_order("other group", 0, 1, 1'b0);
+
+        $display("\n[INFO] ---> Two posted writes to one group, then a load");
+        ddr_mem.clear();
+        base = GMEM_BASE + 'h83000;
+        dst = FB1_BASE + 'h62000;
+        ddr_mem.hold_b();
+        fork
+            run_kernel('{
+                rv_lui(5, base),
+                rv_slli(6, 31, 2),
+                rv_add(5, 5, 6),
+                rv_addi(7, 31, 'h300),
+                rv_sw(7, 5, 0),
+                rv_addi(7, 7, 'h100),
+                rv_sw(7, 5, 0),
+                rv_lw(8, 5, 0),
+                rv_addi(8, 8, 1),
+                rv_lui(10, dst),
+                rv_add(10, 10, 6),
+                rv_sw(8, 10, 0),
+                rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
+            });
+            begin
+                wait_w_beats(2 * groups(LANE_BYTES) * GROUP_BYTES / 8, WAIT_CYCLES);
+                repeat (HOLD_CYCLES) @(posedge clk_in);
+                expect_ar_count("two writes, both B held", 0);
+                ddr_mem.release_b(1);
+                wait_b(1, WAIT_CYCLES);
+                repeat (HOLD_CYCLES) @(posedge clk_in);
+                expect_ar_count("two writes, second B held", 0);
+                ddr_mem.free_b();
+            end
+        join
+        expect_clean("two writes");
+        for (int lane = 0; lane < NUM_CORES; lane++)
+            expect_mem("two writes", dst + 4 * lane, 32'(lane + 'h400) + 1);
+        expect_ar_order("two writes", 0, 2, 1'b1);
+
+        // Lanes 0-15 load from G, which the store still owes B for; lanes
+        // 16-31 from the next group H. G's lanes park, so H goes out first.
+        // x11 = x5 + (lane >> 4) * 64: G + 4 * lane, or H + 4 * (lane - 16).
+        $display("\n[INFO] ---> Posted write, then a load split over a blocked and a free group");
+        ddr_mem.clear();
+        base = GMEM_BASE + 'h84000;
+        dst = FB1_BASE + 'h63000;
+        for (int lane = NUM_CORES / 2; lane < NUM_CORES; lane++)
+            ddr_mem.write_word(base + 64 + 4 * lane, 32'hB0B0_0000 | 32'(lane));
+        ddr_mem.hold_b();
+        fork
+            run_kernel('{
+                rv_lui(5, base),
+                rv_slli(6, 31, 2),
+                rv_add(5, 5, 6),
+                rv_addi(7, 31, 'h300),
+                rv_sw(7, 5, 0),
+                rv_srli(9, 31, 4),
+                rv_slli(9, 9, 6),
+                rv_add(11, 5, 9),
+                rv_lw(8, 11, 0),
+                rv_addi(8, 8, 1),
+                rv_lui(10, dst),
+                rv_add(10, 10, 6),
+                rv_sw(8, 10, 0),
+                rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
+            });
+            begin
+                bit reached;
+                wait_reads(1, WAIT_CYCLES, reached);
+                if (!reached) begin
+                    $display("  [ERROR] split load: the free group waited behind the blocked one");
+                    errors = errors + 1;
+                end else if (ddr_mem.ar_log[0] != base + GROUP_BYTES) begin
+                    $display("  [ERROR] split load: first read burst at %h, expected %h",
+                             ddr_mem.ar_log[0], base + GROUP_BYTES);
+                    errors = errors + 1;
+                end
+                repeat (HOLD_CYCLES) @(posedge clk_in);
+                expect_ar_count("split load, B held", 1);
+                ddr_mem.free_b();
+            end
+        join
+        expect_clean("split load");
+        for (int lane = 0; lane < NUM_CORES; lane++)
+            expect_mem("split load", dst + 4 * lane,
+                       lane < NUM_CORES / 2 ? 32'(lane + 'h300) + 1 : (32'hB0B0_0000 | 32'(lane)) + 1);
+        expect_ar_order("split load (free group)", 0, 1, 1'b0);
+        expect_ar_order("split load (blocked group)", 1, 1, 1'b1);
+
+        // A posted write's error comes after its lanes went on: the kernel
+        // has already stored its marker to shared memory, and the fault has no lane
+        // and no PC. The write leaves memory unchanged.
+        ddr_mem.clear();
+        base = GMEM_BASE + 'h85000;
+        ddr_mem.set_error(base, AXI4FullPkg::AXI_RESP_SLVERR);
+        ddr_mem.hold_b();
+        fork
+            expect_fault("SLVERR on a posted write", '{
+                    rv_lui(5, base),
+                    rv_slli(6, 31, 2),
+                    rv_add(5, 5, 6),
+                    rv_sw(31, 5, 0),
+                    rv_addi(7, 31, 'h55),
+                    rv_sw(7, 6, 'h100),
+                    rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
+                }, 32'(FAULT_POSTED_WRITE) | fault_kind(MemorySubsystemPkg::ST_SLVERR), 32'd0, 32'd0);
+            begin
+                repeat (HOLD_CYCLES) @(posedge clk_in);
+                ddr_mem.free_b();
+            end
+        join
+        for (int lane = 0; lane < NUM_CORES; lane++) begin
+            logic [31:0] marker;
+            read_smem('h40 + lane, marker);
+            if (marker !== 32'(lane + 'h55)) begin
+                $display("  [ERROR] SLVERR on a posted write: SMEM[%0d] = %h, the lane did not go on",
+                         'h40 + lane, marker);
+                errors = errors + 1;
+            end
+            expect_mem("SLVERR on a posted write", base + 4 * lane, 32'd0);
+        end
+        ddr_mem.set_error(base, AXI4FullPkg::AXI_RESP_OKAY);
+
+        // --------------------------------------------------------
+        // SLVERR on a burst: a posted-write fault (no lane, no PC), and
+        // memory is unchanged
         // --------------------------------------------------------
         ddr_mem.clear();
         base = FB0_BASE + 'h4000;
         ddr_mem.set_error(base, AXI4FullPkg::AXI_RESP_SLVERR);
-        // Lanes in the first group fault; with more lanes than one group
-        // holds, the rest complete.
-        lanes = all_lanes() & 32'((64'd1 << (GROUP_BYTES / 4)) - 1);
         expect_fault("SLVERR on a burst", '{
                 rv_lui(5, base),
                 rv_slli(6, 31, 2),
                 rv_add(5, 5, 6),
                 rv_sw(31, 5, 0),
                 rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
-            }, 32'(FAULT_MEMORY) | fault_kind(MemorySubsystemPkg::ST_SLVERR), lanes, 32'd12);
+            }, 32'(FAULT_POSTED_WRITE) | fault_kind(MemorySubsystemPkg::ST_SLVERR), 32'd0, 32'd0);
         expect_mem("SLVERR on a burst", base, 32'd0);
         ddr_mem.set_error(base, AXI4FullPkg::AXI_RESP_OKAY);
 
         // --------------------------------------------------------
-        // DECERR on one of several bursts: only that burst's lanes fault
+        // DECERR on one of several bursts: a posted-write fault, and the
+        // other bursts are written
         // --------------------------------------------------------
         ddr_mem.clear();
         base = FB0_BASE + 'h5000;
@@ -378,7 +651,7 @@ module tb_GPGPU_ddr
                 rv_add(5, 5, 6),
                 rv_sw(31, 5, 0),
                 rv_addi(17, 0, 0), riscv_pkg::ECALL_INSTR
-            }, 32'(FAULT_MEMORY) | fault_kind(MemorySubsystemPkg::ST_DECERR), 32'd1 << error_lane, 32'd12);
+            }, 32'(FAULT_POSTED_WRITE) | fault_kind(MemorySubsystemPkg::ST_DECERR), 32'd0, 32'd0);
         for (int lane = 0; lane < NUM_CORES - 1; lane++)
             expect_mem("DECERR on one burst", base + GROUP_BYTES * lane, 32'(lane));
         ddr_mem.set_error(base + GROUP_BYTES * error_lane, AXI4FullPkg::AXI_RESP_OKAY);

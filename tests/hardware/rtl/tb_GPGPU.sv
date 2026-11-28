@@ -219,6 +219,22 @@ module tb_GPGPU_smx_only
             end
 
             $fclose(fd_trace);
+
+            // Drain, as the ExecutionController's CORE_DRAINING does: DDR
+            // writes are posted, so the last stores' B may still be owed.
+            begin
+                int unsigned drain_cycles;
+                drain_cycles = 0;
+                while (cycle_count < `TEST_TIMEOUT_CYCLES && UUT.memory_quiet !== 1'b1 &&
+                       drain_cycles < `TEST_TIMEOUT_CYCLES) begin
+                    @(posedge uut_clk);
+                    drain_cycles++;
+                end
+                if (UUT.memory_quiet !== 1'b1)
+                    $fatal(1, "Test %0d: memory not quiet %0d cycles after completion",
+                           test_idx, drain_cycles);
+            end
+
             // Do not change the forced run state in the active writeback edge.
             @(negedge uut_clk);
             force UUT.core_state = ControlPkg::CORE_IDLE;

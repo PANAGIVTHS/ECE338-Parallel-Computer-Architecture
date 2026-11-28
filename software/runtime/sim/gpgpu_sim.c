@@ -100,7 +100,7 @@ uint32_t gpgpu_sim_register(const gpgpu_sim_t *sim, uint32_t lane, uint32_t inde
 
 typedef enum {
     OP_INVALID,
-    OP_ADD, OP_SUB, OP_MUL, OP_SLL, OP_SLT, OP_SLTU, OP_XOR, OP_SRL, OP_SRA, OP_OR, OP_AND,
+    OP_ADD, OP_SUB, OP_MUL, OP_MULH, OP_MULHSU, OP_MULHU, OP_SLL, OP_SLT, OP_SLTU, OP_XOR, OP_SRL, OP_SRA, OP_OR, OP_AND,
     OP_ADDI, OP_SLTI, OP_SLTIU, OP_XORI, OP_ORI, OP_ANDI, OP_SLLI, OP_SRLI, OP_SRAI,
     OP_LUI, OP_AUIPC,
     OP_LB, OP_LH, OP_LW, OP_LBU, OP_LHU,
@@ -136,8 +136,9 @@ static inst_t decode(uint32_t w)
             i.op = OP_SUB;
         } else if (f7 == 0x20 && f3 == 5) {
             i.op = OP_SRA;
-        } else if (f7 == 0x01 && f3 == 0) {
-            i.op = OP_MUL;
+        } else if (f7 == 0x01 && f3 <= 3) {
+            static const op_t m[4] = {OP_MUL, OP_MULH, OP_MULHSU, OP_MULHU};
+            i.op = m[f3];
         }
         break;
     case 0x13:
@@ -292,6 +293,9 @@ static uint32_t alu(op_t op, uint32_t a, uint32_t b)
     case OP_ADD: case OP_ADDI: return a + b;
     case OP_SUB: return a - b;
     case OP_MUL: return a * b;
+    case OP_MULH: return (uint32_t)((uint64_t)((int64_t)(int32_t)a * (int64_t)(int32_t)b) >> 32);
+    case OP_MULHSU: return (uint32_t)((uint64_t)((int64_t)(int32_t)a * (int64_t)(uint64_t)b) >> 32);
+    case OP_MULHU: return (uint32_t)(((uint64_t)a * (uint64_t)b) >> 32);
     case OP_AND: case OP_ANDI: return a & b;
     case OP_OR: case OP_ORI: return a | b;
     case OP_XOR: case OP_XORI: return a ^ b;

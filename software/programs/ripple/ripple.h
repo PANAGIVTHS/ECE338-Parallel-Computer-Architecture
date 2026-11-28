@@ -12,7 +12,7 @@
  *
  * Lanes branch with lane 0, so the pixel color is computed straight through
  * (no if, no ?:). It uses only add, sub, xor, and, shifts and MUL: the GPU has
- * no divider and no high multiply.
+ * no divider.
  */
 static inline unsigned int ripple_color(unsigned int x, unsigned int y, unsigned int width, unsigned int height,
                                         unsigned int frame)

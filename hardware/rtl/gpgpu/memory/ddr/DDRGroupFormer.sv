@@ -6,12 +6,19 @@ module DDRGroupFormer
     parameter int unsigned NUM_REQ,
     localparam IDX_W = NUM_REQ > 1 ? $clog2(NUM_REQ) : 1
 ) (
+    input logic clk,
+    input logic rst_n,
+
     input logic [NUM_REQ-1:0] cand,
     input mem_req_t [NUM_REQ-1:0] req,
 
     // Ring availability
     input rd_ring_free,
     input wr_ring_free,
+
+    // Posted writes: a live write slot writes group_address, so a read of it
+    // must wait (from DDRWriteRing)
+    input logic rd_hazard,
 
     // All accepted requsts
     output logic [NUM_REQ-1:0] accept,
@@ -30,6 +37,13 @@ module DDRGroupFormer
     
     // A group can be issued this cycle
     logic group_found;
+    // The seed is a read of a group a live write slot writes: nothing issues
+    // this cycle, and the group's lanes are parked
+    logic rd_blocked;
+    // Lanes that may not seed or join a burst: their group was blocked. A
+    // register, so the hazard (which depends on the seed) never feeds the
+    // seed search combinationally.
+    logic [NUM_REQ-1:0] parked;
     // Remove candidates that cannot be served by the 
     // requesting ring (ex. remove read candidates if read ring not free)
     logic [NUM_REQ-1:0] eligible;
@@ -62,7 +76,7 @@ module DDRGroupFormer
 
     always_comb begin
         for (int unsigned i = 0; i < NUM_REQ; i++) begin
-            eligible[i] = cand[i] & (req[i].write ? wr_ring_free : rd_ring_free);
+            eligible[i] = cand[i] & ~parked[i] & (req[i].write ? wr_ring_free : rd_ring_free);
         end
     end
 
@@ -122,10 +136,27 @@ module DDRGroupFormer
     assign last_beat = ~last_index_reversed;
     
     //& =============================================
+    //& READ HAZARD AND PARKING
+    //& =============================================
+    assign rd_blocked = group_found & ~seed_write & rd_hazard;
+
+    // Parked lanes retry once no other lane is eligible: a blocked retry
+    // issues nothing, and after the B the group goes in at most one cycle late.
+    always_ff @(posedge clk) begin
+        if (~rst_n) begin
+            parked <= '0;
+        end else if (rd_blocked) begin
+            parked <= parked | selected;
+        end else if (~|eligible) begin
+            parked <= '0;
+        end
+    end
+
+    //& =============================================
     //& RING CHECKER
     //& =============================================
-    assign push_rd = group_found & rd_ring_free & ~seed_write;
+    assign push_rd = group_found & rd_ring_free & ~seed_write & ~rd_blocked;
     assign push_wr = group_found & wr_ring_free & seed_write;
-    assign accept = selected;
+    assign accept = selected & {NUM_REQ{~rd_blocked}};
 
 endmodule

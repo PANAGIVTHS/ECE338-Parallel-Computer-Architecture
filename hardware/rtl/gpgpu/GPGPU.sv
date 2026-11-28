@@ -96,6 +96,8 @@ module GPGPU
     pc_t fault_pc;
     logic memory_fatal;
     mem_fatal_t memory_fatal_code;
+    // A posted DDR write's B error (ST_OK otherwise), for the SM's capture
+    mem_status_t memory_wr_error;
     assign core_reset = core_state == CORE_RESET;
     assign o_core_idle = core_state == CORE_IDLE;
     assign o_core_running = core_state == CORE_RUNNING;
@@ -186,6 +188,7 @@ module GPGPU
 
         .o_kernel_complete(core_complete),
 
+        .i_wr_error(memory_wr_error),
         .o_fault(core_fault),
         .o_fault_lanes(fault_lanes),
         .o_fault_kinds(fault_kinds),
@@ -310,6 +313,7 @@ module GPGPU
         .o_idle(memory_quiet),
         .o_fatal(memory_fatal),
         .o_fatal_code(memory_fatal_code),
+        .o_wr_error(memory_wr_error),
         .o_perf_st_waiting(perf_st_waiting),
         .o_perf_st_admitted(perf_st_admitted),
         .o_perf_ld_waiting(perf_ld_waiting),

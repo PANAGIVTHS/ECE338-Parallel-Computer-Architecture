@@ -167,16 +167,16 @@ def generate_kernels(command: Sequence[str], source: Path, header: Path | None, 
 
 # ---- Module builder -----------------------------------------------------------------------------
 
-_M_NAMES = {1: "mulh", 2: "mulhsu", 3: "mulhu", 4: "div", 5: "divu", 6: "rem", 7: "remu"}
+_DIVIDE = {4: "div", 5: "divu", 6: "rem", 7: "remu"}
 
 
 def _unsupported(word: int) -> str | None:
     """Why the core cannot execute this instruction, or None: the subset of tools/tests/gpgpu_model.py."""
     opcode, f3, f7 = word & 0x7F, (word >> 12) & 7, word >> 25
     if opcode == 0x33:
-        if f7 == 0x01 and f3 in _M_NAMES:
-            return f"{_M_NAMES[f3]} (only mul of the M extension is implemented: avoid /, % and 64-bit products)"
-        return None if f7 == 0 or (f7 == 0x20 and f3 in (0, 5)) or (f7 == 0x01 and f3 == 0) else "an R-type encoding"
+        if f7 == 0x01 and f3 in _DIVIDE:
+            return f"{_DIVIDE[f3]} (the core has no divider: avoid / and %)"
+        return None if f7 in (0, 0x01) or (f7 == 0x20 and f3 in (0, 5)) else "an R-type encoding"
     if opcode == 0x13:
         return None if f3 not in (1, 5) or f7 == 0 or (f3 == 5 and f7 == 0x20) else "a shift encoding"
     if opcode in (0x37, 0x17, 0x6F):
