@@ -58,6 +58,12 @@ package pipeline_pkg;
         logic exit_requested;
     } mem_wb_t;
 
+    //! A register write in flight: forwarded to the instruction in EX
+    typedef struct packed {
+        gpu_pkg::reg_addr_t rd;
+        logic wen;
+    } writer_t;
+
     //! SP -> SM feedback signals
     typedef struct packed {
         logic branch_taken;
@@ -65,6 +71,10 @@ package pipeline_pkg;
         gpu_pkg::pc_t mem_program_counter;
         logic exit_in_ex;
         logic exit_requested;
+        // The writers the instruction entering EX forwards from: the one
+        // entering MEM and the one entering WB
+        writer_t next_mem;
+        writer_t next_wb;
     } sp_feedback_t;
 
 endpackage
