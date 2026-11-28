@@ -6,7 +6,10 @@
 // that group beat, and the slot pops with its last beat.
 //
 // A group is pushed into a slot one cycle and its address and beats arrive
-// the next (DDRGroupFormer's third stage), like DDRWriteRing.
+// the next (DDRGroupFormer's third stage), like DDRWriteRing. The beat reaches
+// the requesters one cycle after its R handshake, from DDRBackend's register,
+// and so does rd_sel: the requesters always take a beat (rsp_ready is high),
+// so R never waits for them.
 module DDRReadRing
     import DDRBackendPkg::*;
     import MemorySubsystemPkg::*;
@@ -43,7 +46,7 @@ module DDRReadRing
     input ring_index_t[NUM_REQ-1:0] idx,
     input logic [NUM_REQ-1:0] rd_take,
 
-    // For DDR interface: the beat on the bus serves this member
+    // For DDR interface: the registered beat serves this member
     output logic [NUM_REQ-1:0] rd_sel,
 
     // State
@@ -168,20 +171,28 @@ module DDRReadRing
 
     //& =============================================
     //& Beat delivery: every member of the head slot asking for the current
-    //& group beat takes it; R waits until all of them take it
+    //& group beat takes it, the cycle after its R handshake
     //& =============================================
     beat_t cur_beat;
     assign cur_beat = slot[head_idx].first + beat;
     assign final_beat = beat == slot[head_idx].len;
 
-    logic [NUM_REQ-1:0] at_head, match;
+    logic [NUM_REQ-1:0] at_head, match, sel_q;
     for (genvar i = 0; i < NUM_REQ; i++) begin : beat_match
         assign at_head[i] = rd_members[i] & (rd_slot_idx_t'(idx[i]) == head_idx);
         assign match[i] = at_head[i] & (beat_of(req[i].addr) == cur_beat);
-        assign rd_sel[i] = match[i] & r_valid;
     end
 
-    assign r_ready = ~|(match & ~rd_take);
+    always_ff @(posedge clk) begin
+        if (~rst_n) begin
+            sel_q <= '0;
+        end else begin
+            sel_q <= match & {NUM_REQ{r_fire}};
+        end
+    end
+    assign rd_sel = sel_q;
+
+    assign r_ready = 1'b1;
 
     //& =============================================
     //& Outputs
@@ -200,16 +211,20 @@ module DDRReadRing
     assign perf_owed = (alloc - head) - rd_ptr_t'(rd_cmd.valid) - rd_ptr_t'(rd_beats);
 
     // Fatal faults
-    logic stray_r, wrong_last, cmd_overrun, push_full, left_behind;
+    logic stray_r, wrong_last, cmd_overrun, push_full, left_behind, not_taken;
     assign stray_r = r_valid & ~rd_owed;
     assign wrong_last = r_fire & (r_last != final_beat);
     assign cmd_overrun = rd_beats & rd_cmd.valid & ~ar_ready;
     assign push_full = push_rd & full;
-    assign left_behind = pop & |(at_head & ~rd_take); // a member of the popped slot was never served
-    assign fatal = stray_r | wrong_last | cmd_overrun | push_full | left_behind;
+    // A member of the popped slot never served: neither now nor last cycle
+    // (that one takes its beat now)
+    assign left_behind = pop & |(at_head & ~match & ~sel_q);
+    // A served member that does not take its beat
+    assign not_taken = |(sel_q & ~rd_take);
+    assign fatal = stray_r | wrong_last | cmd_overrun | push_full | left_behind | not_taken;
     assign fatal_code = stray_r ? FATAL_UNEXPECTED
                     : wrong_last ? FATAL_RLAST
-                    : (cmd_overrun | push_full | left_behind) ? FATAL_INTERNAL
+                    : (cmd_overrun | push_full | left_behind | not_taken) ? FATAL_INTERNAL
                     : FATAL_NONE;
 
 endmodule

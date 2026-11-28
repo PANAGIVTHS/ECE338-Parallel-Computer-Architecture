@@ -71,8 +71,10 @@ module DDRBackend
     logic rd_ring_free, wr_ring_free;
     logic rd_hazard;
 
+    logic [NUM_REQ-1:0] pick;
     for (genvar i = 0; i < NUM_REQ; i++) begin: cand_expand
         assign cand[i] = ddr_if[i].cand;
+        assign pick[i] = ddr_if[i].pick;
         assign ddr_if[i].accept = selected[i];
     end
 
@@ -82,6 +84,7 @@ module DDRBackend
         .clk          (clk),
         .rst_n        (rst_n),
         .cand         (cand),
+        .pick         (pick),
         .req          (req),
         .rd_ring_free (rd_ring_free),
         .wr_ring_free (wr_ring_free),
@@ -102,8 +105,8 @@ module DDRBackend
     //& and prepares write addresses, write data, write responses
     //& =============================================
     logic [NUM_REQ-1:0] wr_members;
-    beat_t w_wbeat;
-    ring_index_t wr_alloc, w_slot;
+    beat_t w_wbeat_next;
+    ring_index_t wr_alloc, w_slot_next;
     logic wr_busy, wr_fatal;
     mem_fatal_t wr_fatal_code;
     logic aw_ready;
@@ -150,8 +153,8 @@ module DDRBackend
         .rd_hazard    (rd_hazard),
         .wr_error     (o_wr_error),
         // For write assembler 
-        .w_wbeat      (w_wbeat), // Current beat: first_beat + current
-        .w_slot       (w_slot), // Slot index serving the W channel
+        .w_wbeat_next (w_wbeat_next), // Beat offered next cycle
+        .w_slot_next  (w_slot_next), // Slot whose burst W offers next cycle
         // Ring state
         .busy         (wr_busy),
         .fatal        (wr_fatal),
@@ -174,8 +177,9 @@ module DDRBackend
         .req       (req),
         .wr_members(wr_members),
         .idx       (idx),
-        .w_slot    (w_slot),
-        .w_wbeat   (w_wbeat),
+        .clk         (clk),
+        .w_slot_next (w_slot_next),
+        .w_wbeat_next(w_wbeat_next),
         .w_data    (w_data),
         .w_strb    (w_strb)
     );
@@ -239,6 +243,15 @@ module DDRBackend
     logic axi_fatal;
     mem_fatal_t axi_fatal_code;
 
+    // TODO: the read ring presents a beat one cycle after R: registered here,
+    // so the requesters never see the interconnect's R channel directly
+    beat_rdata_t r_beat;
+    axi_resp_t r_beat_resp;
+    always_ff @(posedge clk) begin
+        o_rd_beat <= r_beat;
+        o_rd_resp <= r_beat_resp;
+    end
+
     AXI4Master axi4Master (
         .clk        (clk),
         .rst_n      (rst_n),
@@ -250,8 +263,8 @@ module DDRBackend
         .ar_ready   (ar_ready),
         .r_valid    (r_valid),
         .r_last     (r_last),
-        .r_data     (o_rd_beat),
-        .r_resp     (o_rd_resp),
+        .r_data     (r_beat),
+        .r_resp     (r_beat_resp),
         // Write ring and assembler
         .wr_cmd     (aw_cmd),
         .w_valid    (w_valid),
