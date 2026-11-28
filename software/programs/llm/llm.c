@@ -225,29 +225,66 @@ INLINE int32_t dot4(uint32_t a, uint32_t b)
 }
 
 /*
- * out = W xq in Q16 (+ out when accumulate): lane i of block b computes row
- * 32 b + i. W is tiled (tools/intmodel.tile_matrix): word j of the 32 rows of
- * a block is consecutive, one 128-byte burst per load. Launch over rows_pad / 32.
+ * out = W xq in Q16 (+ out when accumulate). W is tiled
+ * (tools/intmodel.tile_matrix): word j of the 32 rows of a block is
+ * consecutive, one 128-byte burst per load. Each lane computes R rows, one in
+ * each of R consecutive 32-row blocks, so every word of x it loads (the same in
+ * all lanes, a full DDR round trip) and unpacks serves R rows: a launch over
+ * rows_pad / 32 / R blocks, R dividing rows_pad / 32. The sums are the same as
+ * one row per lane, so the results are too. (R = 8 would spill: 176 bytes of
+ * stack, a lane has 128.) The input is llm_xq with its
+ * scale llm_scale; info packs cols_pad (bits 0-15), ew (16-23) and accumulate
+ * (bit 31), so the entry code keeps only 4 parameters on the lane's stack.
  */
-GPGPU_GLOBAL void llm_gemv(const uint32_t *w, const int32_t *wm, int ew, int cols_pad, const uint32_t *xq,
-                           const int32_t *scale, int32_t *out, int accumulate)
+INLINE void gemv_rows(const uint32_t *w, const int32_t *wm, int32_t *out, uint32_t info, const int R)
 {
+    const uint32_t *xq = (const uint32_t *)llm_xq;
+    const int cols_pad = (int)(info & 0xFFFFu), ew = (int)((info >> 16) & 0xFFu);
+    const int accumulate = (int)(info >> 31);
     const int l = lane();
     const uint32_t b = gpgpu_block_idx_x();
     const int words = cols_pad >> 2;
-    const uint32_t *row = w + b * (uint32_t)words * LANES + l;
-    int32_t acc = 0;
+    const uint32_t block_words = (uint32_t)words * LANES;
+    const uint32_t *row = w + b * (uint32_t)R * block_words + l;
+    int32_t acc[R];
 
-    for (int j = 0; j < words; j++)
-        acc += dot4(row[j * LANES], xq[j]);
+#pragma GCC unroll 8
+    for (int k = 0; k < R; k++)
+        acc[k] = 0;
+    for (int j = 0; j < words; j++) {
+        uint32_t xv = xq[j];
+        int32_t x0 = (int32_t)(xv << 24) >> 24, x1 = (int32_t)(xv << 16) >> 24;
+        int32_t x2 = (int32_t)(xv << 8) >> 24, x3 = (int32_t)xv >> 24;
+#pragma GCC unroll 8
+        for (int k = 0; k < R; k++) {
+            uint32_t wv = row[k * block_words + j * LANES];
+            acc[k] += ((int32_t)(wv << 24) >> 24) * x0 + ((int32_t)(wv << 16) >> 24) * x1 +
+                      ((int32_t)(wv << 8) >> 24) * x2 + ((int32_t)wv >> 24) * x3;
+        }
+    }
 
-    const int r = (int)b * LANES + l;
-    uint32_t c = (uint32_t)(((u64)(uint32_t)wm[r] * (uint32_t)scale[0]) >> 31);
-    int32_t y = (int32_t)rsr64((i64)acc * (int32_t)c, ew + scale[1] - 47);
-    if (accumulate)
-        y += out[r];
-    out[r] = y;
+    const uint32_t s_m = (uint32_t)llm_scale[0];
+    const int shift = ew + llm_scale[1] - 47;
+#pragma GCC unroll 8
+    for (int k = 0; k < R; k++) {
+        const int r = ((int)b * R + k) * LANES + l;
+        uint32_t c = (uint32_t)(((u64)(uint32_t)wm[r] * s_m) >> 31);
+        int32_t y = (int32_t)rsr64((i64)acc[k] * (int32_t)c, shift);
+        if (accumulate)
+            y += out[r];
+        out[r] = y;
+    }
 }
+
+#define LLM_GEMV(R)                                                                              \
+    GPGPU_GLOBAL void llm_gemv##R(const uint32_t *w, const int32_t *wm, int32_t *out, uint32_t info) \
+    {                                                                                            \
+        gemv_rows(w, wm, out, info, R);                                                          \
+    }
+LLM_GEMV(1)
+LLM_GEMV(2)
+LLM_GEMV(3)
+LLM_GEMV(4)
 
 /* x = row tok of the embedding (int8 per row) in Q16. Launch over 1 block. */
 GPGPU_GLOBAL void llm_embed(const uint32_t *w, const int32_t *wm, int ew, int cols_pad, int tok, int n, int32_t *x)

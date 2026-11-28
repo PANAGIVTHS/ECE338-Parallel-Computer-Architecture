@@ -5,6 +5,7 @@
   llm.py generate <weights.bin> [--float <checkpoint.bin> <tokenizer.bin>] [-n N] [-p PROMPT]
   llm.py compare  <checkpoint.bin> <tokenizer.bin> <weights.bin> [-n N]
   llm.py check    <weights.bin> <trace.bin>
+  llm.py checksum <weights.bin>     (what host.c prints for the weights in memory)
 
 `compare` runs the float model greedily, feeds the same tokens to the integer
 model, and reports how often their next-token choices agree and how far the
@@ -145,6 +146,14 @@ def cmd_check(a):
     print(f"OK: {checked} buffers of {pos} tokens equal the integer reference word for word")
 
 
+def cmd_checksum(a):
+    w = np.frombuffer(Path(a.weights).read_bytes(), "<u4")
+    h = 0
+    for x in w.tolist():
+        h = (((h << 5) | (h >> 27)) & 0xFFFFFFFF) ^ x
+    print(f"weights checksum 0x{h:08x} ({4 * len(w)} bytes)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -165,8 +174,11 @@ def main():
     k = sub.add_parser("check")
     k.add_argument("weights")
     k.add_argument("trace")
+    cs = sub.add_parser("checksum")
+    cs.add_argument("weights")
     a = ap.parse_args()
-    {"export": cmd_export, "generate": cmd_generate, "compare": cmd_compare, "check": cmd_check}[a.cmd](a)
+    {"export": cmd_export, "generate": cmd_generate, "compare": cmd_compare, "check": cmd_check,
+     "checksum": cmd_checksum}[a.cmd](a)
 
 
 if __name__ == "__main__":
