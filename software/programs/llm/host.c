@@ -532,17 +532,41 @@ static int bpe_encode(const char *text, int32_t *out)
     return k;
 }
 
+#ifdef SDT
+/* The question on the display: "You: " and what is typed so far */
+static void show_question(const char *q)
+{
+    disp.story_len = 0;
+    story_text("You: "), story_text(q);
+    layout_story();
+    display_flush();
+    GPGPU_CHECK(gpgpu_synchronize());
+}
+#endif
+
 /* The question, typed on the console: printable characters until Enter
- * (empty lines are skipped), backspace deletes. */
-static void read_question(char *q, int size)
+ * (empty lines are skipped), backspace deletes. With live, the display shows
+ * it as it is typed, redrawn once the input pauses for 3 ms: the UART is
+ * polled with a 64-byte FIFO, so pasted text must arrive whole first. */
+static void read_question(char *q, int size, int live)
 {
     int k = 0;
     gpgpu_printf("Ask (end with Enter): ");
 #ifdef SDT
+    int changed = live;
+    uint64_t t_key = 0;
     for (;;) {
         int c = gpgpu_key();
-        if (c < 0)
+        if (c < 0) {
+            if (changed && now_us() - t_key > 3000) {
+                q[k] = 0;
+                show_question(q);
+                changed = 0;
+            }
             continue;
+        }
+        t_key = now_us();
+        changed = live;
         if (c == '\r' || c == '\n') {
             if (k > 0)
                 break;
@@ -558,6 +582,7 @@ static void read_question(char *q, int size)
     }
     gpgpu_printf("\n");
 #else
+    (void)live;
     if (fgets(q, size, stdin) != NULL)
         k = (int)strcspn(q, "\r\n");
 #endif
@@ -673,12 +698,21 @@ int gpgpu_main(int argc, char **argv)
         disp.weight_bytes += (uint32_t)(m.rows_pad * m.cols_pad);
     }
 
+    /* The display starts fresh: for a chat model with the question as it is typed */
+    if (display) {
+        disp.fb = gpgpu_framebuffer(0);
+        GPGPU_CHECK(gpgpu_display(0));
+        display_setup();
+        display_ready = 1;
+        disp.on = 1;
+    }
+
     /* The prompt: the chat template around the question, or the BOS token */
     static int32_t prompt[512];
     int np = 0;
     int chat = chat_init();
     if (chat && !question[0])
-        read_question(question, sizeof question);
+        read_question(question, sizeof question, display);
     if (chat && question[0]) {
         memcpy(prompt, chat_prefix, sizeof *prompt * (size_t)chat_n_prefix);
         np = chat_n_prefix;
@@ -694,16 +728,9 @@ int gpgpu_main(int argc, char **argv)
     if (np + tokens > S)
         tokens = S - np;
 
-    /* The display starts fresh once the question is in: the question, then the
-     * prompt's progress until the answer starts */
-    if (display) {
-        disp.fb = gpgpu_framebuffer(0);
-        GPGPU_CHECK(gpgpu_display(0));
-        display_setup();
-        display_ready = 1;
-        disp.on = 1;
-    }
+    /* Under the question: the prompt's progress until the answer starts */
     if (np > 1 && question[0]) {
+        disp.story_len = 0;
         story_text("You: "), story_text(question), story_text("\n\n");
         disp.prompt_n = np;
     }
