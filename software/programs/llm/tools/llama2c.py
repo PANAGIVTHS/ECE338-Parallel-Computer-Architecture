@@ -23,6 +23,7 @@ class Config:
     vocab: int
     seq_len: int
     shared: bool
+    rope_theta: float = 10000.0  # RoPE base: 10000 for llama2.c, 100000 for SmolLM2
 
     @property
     def head_size(self) -> int:
@@ -156,7 +157,7 @@ class FloatModel:
         out = v.copy()
         for i in range(0, v.shape[0], 2):
             hd = i % hs
-            ang = pos * (1.0 / (10000.0 ** (hd / hs)))
+            ang = pos * (1.0 / (self.c.rope_theta ** (hd / hs)))
             c, s = np.cos(ang), np.sin(ang)
             out[i] = v[i] * c - v[i + 1] * s
             out[i + 1] = v[i] * s + v[i + 1] * c

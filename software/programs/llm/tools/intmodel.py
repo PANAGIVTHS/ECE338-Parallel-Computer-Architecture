@@ -79,12 +79,12 @@ def sigmoid_table() -> np.ndarray:
     return np.array([round(65536 / (1.0 + math.exp(-(-8.0 + i / 16)))) for i in range(257)], np.int64)
 
 
-def rope_table(seq: int, hs: int, dim: int) -> tuple[np.ndarray, np.ndarray]:
+def rope_table(seq: int, hs: int, dim: int, theta: float = 10000.0) -> tuple[np.ndarray, np.ndarray]:
     """cos/sin per position and per pair p of a whole q vector (pair p rotates
     elements 2p, 2p+1 with frequency index (2p mod hs) / 2), so a kernel indexes
     it by pair without a per-lane modulo; the first kv_dim / 2 serve k."""
     j = (np.arange(dim // 2) * 2 % hs) // 2
-    freq = 1.0 / (10000.0 ** ((2 * j) / hs))
+    freq = 1.0 / (theta ** ((2 * j) / hs))
     ang = np.arange(seq)[:, None] * freq[None, :]
     one = 1 << ROPE_FRAC
     return np.round(np.cos(ang) * one).astype(np.int64), np.round(np.sin(ang) * one).astype(np.int64)
@@ -250,7 +250,7 @@ def export(cfg, w, tok, path: str | Path) -> dict:
         rms.append(put(gq(w.rms_ffn[l]).astype("<i4").tobytes()))
     rms.append(put(gq(w.rms_final).astype("<i4").tobytes()))
     rms_off = put(np.array(rms, "<u4").tobytes())
-    cos, sin = rope_table(S, HS, D)
+    cos, sin = rope_table(S, HS, D, getattr(cfg, "rope_theta", 10000.0))
     rope_off = put(np.stack([cos, sin], axis=2).astype("<i4").tobytes())   # [pos][pair][cos, sin]
     exp_off = put(exp2_table().astype("<i4").tobytes())
     sig_off = put(sigmoid_table().astype("<i4").tobytes())
