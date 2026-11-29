@@ -20,7 +20,9 @@
  * frame is written to frame.ppm (default llm_frame.ppm).
  *
  * A chat model (weights.bin with a chat section, e.g. SmolLM2-Instruct)
- * answers q=question, with _ for spaces (the monitor's arguments have none):
+ * answers q=question, with _ for spaces (the monitor's arguments have none),
+ * or without q= the line typed on the console (the board's UART, e.g.
+ * printf 'What is a GPU?\n' | sudo tee /dev/ttyUSB0; stdin in the simulator):
  * the A9 encodes the question with the model's byte-level BPE, puts it in the
  * chat template and runs those tokens first; then `tokens` are generated.
  */
@@ -33,6 +35,7 @@
 #include "llm_kernels.h"
 
 #ifdef SDT /* the board: the A9's global timer and the GPU's perf counters */
+#include "gpgpu_display.h"
 #include "gpgpu_platform.h"
 #include "xil_io.h"
 #include "xcortexa9_config.h"
@@ -529,6 +532,38 @@ static int bpe_encode(const char *text, int32_t *out)
     return k;
 }
 
+/* The question, typed on the console: printable characters until Enter
+ * (empty lines are skipped), backspace deletes. */
+static void read_question(char *q, int size)
+{
+    int k = 0;
+    gpgpu_printf("Ask (end with Enter): ");
+#ifdef SDT
+    for (;;) {
+        int c = gpgpu_key();
+        if (c < 0)
+            continue;
+        if (c == '\r' || c == '\n') {
+            if (k > 0)
+                break;
+            continue;
+        }
+        if ((c == 8 || c == 127) && k > 0) {
+            k--;
+            gpgpu_printf("\b \b");
+        } else if (c >= 32 && c < 127 && k < size - 1) {
+            q[k++] = (char)c;
+            gpgpu_printf("%c", c);
+        }
+    }
+    gpgpu_printf("\n");
+#else
+    if (fgets(q, size, stdin) != NULL)
+        k = (int)strcspn(q, "\r\n");
+#endif
+    q[k] = 0;
+}
+
 /* ---- Main -------------------------------------------------------------- */
 
 static int load_weights(const char *path)
@@ -553,9 +588,11 @@ int gpgpu_main(int argc, char **argv)
     /* q=question anywhere: taken out before the positional arguments */
     static char question[256];
     static char *args[16];
-    int n_args = 0;
+    int n_args = 0, stop_display = 0;
     for (int i = 0; i < argc; i++) {
-        if (strncmp(argv[i], "q=", 2) == 0) {
+        if (strcmp(argv[i], "stopdisplay") == 0) {
+            stop_display = 1; /* halt the display DMA, so DDR can be loaded over JTAG */
+        } else if (strncmp(argv[i], "q=", 2) == 0) {
             strncpy(question, argv[i] + 2, sizeof question - 1);
             for (char *c = question; *c; c++)
                 if (*c == '_')
@@ -565,6 +602,13 @@ int gpgpu_main(int argc, char **argv)
         }
     }
     argc = n_args, argv = args;
+    if (stop_display) {
+#ifdef SDT
+        gpgpu_printf("display DMA stop: %d\n", gpgpu_display_stop());
+        vdma_report("after stop");
+#endif
+        return 0;
+    }
 
     int tokens = argc > 1 ? atoi(argv[1]) : 64;
     const char *path = argc > 2 ? argv[2] : "weights.bin";
@@ -632,7 +676,10 @@ int gpgpu_main(int argc, char **argv)
     /* The prompt: the chat template around the question, or the BOS token */
     static int32_t prompt[512];
     int np = 0;
-    if (question[0] && chat_init()) {
+    int chat = chat_init();
+    if (chat && !question[0])
+        read_question(question, sizeof question);
+    if (chat && question[0]) {
         memcpy(prompt, chat_prefix, sizeof *prompt * (size_t)chat_n_prefix);
         np = chat_n_prefix;
         np += bpe_encode(question, prompt + np);
@@ -675,7 +722,6 @@ int gpgpu_main(int argc, char **argv)
             GPGPU_CHECK(gpgpu_display(0));
             display_setup();
             display_ready = 1;
-            vdma_report("after display(0)");
         }
         if (!display && disp.on) { /* switching off: say so, then nothing more */
             clear_panel(P_RATE, B_PANEL);
@@ -715,8 +761,6 @@ int gpgpu_main(int argc, char **argv)
     (void)prev;
     if (profiling)
         prof_report(n, props.clock_khz);
-    if (display_ready)
-        vdma_report("at the end");
     if (display_ready) {
         /* The frame as drawn: a checksum of the title and story (x < 800), which
          * do not depend on timing, the same on the board and in the simulator */
