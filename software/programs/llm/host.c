@@ -490,8 +490,10 @@ int gpgpu_main(int argc, char **argv)
     for (int pos = 0; pos < tokens; pos++) {
         /* d: the display off or on */
         int key = gpgpu_key();
-        if (key == 'd' || key == 'D')
+        if (key == 'd' || key == 'D') {
             display = !display;
+            gpgpu_printf("\n[display %s]\n", display ? "on" : "off");
+        }
         if (display && !display_ready) {
             disp.fb = gpgpu_framebuffer(0);
             GPGPU_CHECK(gpgpu_display(0));
