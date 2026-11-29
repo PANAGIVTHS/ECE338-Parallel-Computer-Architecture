@@ -47,6 +47,7 @@ static struct {
     uint64_t render_us;
     uint32_t weight_bytes;
     const char *model;
+    uint32_t clock_khz; /* the GPU clock from INFO_CLOCK; 0 in the simulator */
 } disp;
 
 static uint32_t lerp_rgb(uint32_t a, uint32_t b, int t, int n)
@@ -180,7 +181,14 @@ static void display_setup(void)
     char line[48];
     snprintf(line, sizeof line, strlen(disp.model) > 12 ? "%s int8" : "%s  int8  Q16", disp.model);
     puts_at(P_SUBTITLE, 0, 0, line, B_HEADER << 4 | C_WHITE);
-    puts_at(P_SUBTITLE, 0, 1, "GPGPU @ 40 MHz", B_HEADER << 4 | C_DIM);
+    const unsigned mhz = (unsigned)((disp.clock_khz + 5) / 1000), hundredths = (unsigned)((disp.clock_khz + 5) / 10 % 100);
+    if (disp.clock_khz == 0)
+        snprintf(line, sizeof line, "GPGPU (simulator)");
+    else if (hundredths == 0)
+        snprintf(line, sizeof line, "GPGPU @ %u MHz", mhz);
+    else
+        snprintf(line, sizeof line, "GPGPU @ %u.%02u MHz", mhz, hundredths);
+    puts_at(P_SUBTITLE, 0, 1, line, B_HEADER << 4 | C_DIM);
     clear_panel(P_ATT_TITLE, B_PANEL);
     puts_at(P_ATT_TITLE, 1, 0, "ATTENTION", C_CYAN);
     memset(disp.shown_text, 0, sizeof disp.shown_text); /* everything is drawn the first time */
