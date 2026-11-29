@@ -2,7 +2,7 @@
  * llm: the host program. Runs a llama2.c model (weights.bin, from tools/llm.py
  * export) on the GPU one token at a time, greedily, and prints the story.
  *
- *   gpgpu_main([tokens [weights.bin [trace_tokens trace.bin [profile]]]])
+ *   gpgpu_main([tokens [weights.bin [trace_tokens trace.bin [profile [display [frame.ppm]]]]]])
  *
  * tokens: how many to generate (default 64). weights.bin is read into GMEM at
  * LLM_WEIGHTS in the simulator; on the board it must be there already (the
@@ -13,6 +13,11 @@
  * the board, the GPU's own PERF_KERNEL_CYCLES; a table per kind of kernel
  * follows the story. (Waiting after each launch makes the run a little slower
  * than a normal one; the normal tokens/s is the run without profile.)
+ *
+ * With display = 1 the story, the next-token candidates, the attention and
+ * the speed are drawn on HDMI (display.h); the key d turns the display off and
+ * on while the story runs. Off, nothing of it runs. In the simulator the last
+ * frame is written to frame.ppm (default llm_frame.ppm).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,11 +42,31 @@ static uint64_t now_us(void)
     XTime_GetTime(&t);
     return (uint64_t)t / per_us;
 }
-static uint64_t gpu_cycles(void)
+#include "xparameters.h"
+/* The display's VDMA (MM2S) registers, for checking that HDMI scanout runs */
+static void vdma_report(const char *when)
 {
-    uint32_t base = GPGPU_BASEADDR + GPGPU_PERF_GLOBAL_BASE + GPGPU_PERF_COUNTER_BYTES * GPGPU_PERF_KERNEL_CYCLES;
+    uint32_t b = XPAR_XAXIVDMA_0_BASEADDR;
+    gpgpu_printf("VDMA %s: CR 0x%08x SR 0x%08x park 0x%08x start0 0x%08x start1 0x%08x hsize %u vsize %u\n", when,
+                 (unsigned)Xil_In32(b + 0x00), (unsigned)Xil_In32(b + 0x04), (unsigned)Xil_In32(b + 0x28),
+                 (unsigned)Xil_In32(b + 0x5C), (unsigned)Xil_In32(b + 0x60), (unsigned)Xil_In32(b + 0x54),
+                 (unsigned)Xil_In32(b + 0x50));
+}
+static uint64_t perf_read(uint32_t offset)
+{
+    uint32_t base = GPGPU_BASEADDR + offset;
     uint32_t lo = Xil_In32(base), hi = Xil_In32(base + GPGPU_PERF_HI_OFFSET);
     return (uint64_t)hi << 32 | lo;
+}
+#define PERF_GLOBALS GPGPU_PERF_GLOBAL_COUNT
+#define PERF_LEAVES GPGPU_PERF_WARP_LEAF_COUNT
+/* The last run's global counters and warp 0's leaves (cleared at every START) */
+static void gpu_counters(uint64_t *global, uint64_t *leaf)
+{
+    for (uint32_t i = 0; i < PERF_GLOBALS; i++)
+        global[i] += perf_read(GPGPU_PERF_GLOBAL_BASE + GPGPU_PERF_COUNTER_BYTES * i);
+    for (uint32_t i = 0; i < PERF_LEAVES; i++)
+        leaf[i] += perf_read(GPGPU_PERF_WARP_BASE + GPGPU_PERF_COUNTER_BYTES * i);
 }
 #else /* the simulator: no cycles */
 #include <time.h>
@@ -51,18 +76,30 @@ static uint64_t now_us(void)
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
-static uint64_t gpu_cycles(void) { return 0; }
+#define PERF_GLOBALS 26
+#define PERF_LEAVES 12
+static void gpu_counters(uint64_t *global, uint64_t *leaf) { (void)global; (void)leaf; }
+static void vdma_report(const char *when) { (void)when; }
 #endif
+
+/* Indices (gpgpu_platform.h, ControlPkg/PerfPkg) */
+enum { G_CYCLES = 0, G_AR_TRANSFER = 13, G_AR_BLOCKED = 14, G_R_TRANSFER = 16, G_R_BLOCKED = 17, G_R_WAIT = 18,
+       G_RD_OWED_SUM = 20, G_RD_LANE_LOADS = 22, G_BRAM_ACCESSES = 23 };
+static const char *const leaf_name[PERF_LEAVES] = {"st_ring", "st_admit", "st_data", "ld_ring", "ld_admit", "ld_data",
+                                                    "bram", "fill", "branch", "ld_use", "mul", "issued"};
 
 /* ---- Profile ----------------------------------------------------------- */
 
-enum { P_EMBED, P_NORM, P_QUANT, P_QKV, P_WO, P_W13, P_W2, P_CLS, P_ROPE, P_ATTN, P_SWIGLU, P_ARGMAX, P_KINDS };
+enum { P_EMBED, P_NORM, P_QUANT, P_QKV, P_WO, P_W13, P_W2, P_CLS, P_ROPE, P_ATTN, P_SWIGLU, P_ARGMAX, P_TOPK,
+       P_HEAT, P_DRAW, P_KINDS };
 static const char *const kind_name[P_KINDS] = {"embed", "rmsnorm+quant", "quant", "gemv q,k,v", "gemv wo",
                                                "gemv w1,w3", "gemv w2", "gemv classifier", "rope", "attention",
-                                               "swiglu", "argmax"};
+                                               "swiglu", "argmax", "display topk", "display heat",
+                                               "display draw"};
 static struct {
     uint32_t launches;
-    uint64_t us, cycles, weight_bytes;
+    uint64_t us, weight_bytes;
+    uint64_t global[PERF_GLOBALS], leaf[PERF_LEAVES];
 } prof[P_KINDS];
 static int profiling;
 static uint64_t prof_t0;
@@ -79,7 +116,7 @@ static void prof_end(int kind, uint64_t weight_bytes)
         return;
     GPGPU_CHECK(gpgpu_synchronize());
     prof[kind].us += now_us() - prof_t0;
-    prof[kind].cycles += gpu_cycles();
+    gpu_counters(prof[kind].global, prof[kind].leaf);
     prof[kind].launches++;
     prof[kind].weight_bytes += weight_bytes;
 }
@@ -90,7 +127,7 @@ static void prof_report(int tokens, uint32_t clock_khz)
     uint32_t launches = 0;
     for (int k = 0; k < P_KINDS; k++) {
         us += prof[k].us;
-        cycles += prof[k].cycles;
+        cycles += prof[k].global[G_CYCLES];
         bytes += prof[k].weight_bytes;
         launches += prof[k].launches;
     }
@@ -101,10 +138,10 @@ static void prof_report(int tokens, uint32_t clock_khz)
         if (prof[k].launches == 0)
             continue;
         uint64_t wall_x100 = prof[k].us * 100u / 1000u / (uint64_t)tokens; /* ms x 100 per token */
-        uint64_t gpu_x100 = clock_khz ? prof[k].cycles * 100u / clock_khz / (uint64_t)tokens : 0;
+        uint64_t gpu_x100 = clock_khz ? prof[k].global[G_CYCLES] * 100u / clock_khz / (uint64_t)tokens : 0;
         uint64_t share = us ? prof[k].us * 1000u / us : 0;                 /* x 10 */
         uint64_t per = prof[k].us * 10u / prof[k].launches;                 /* us x 10 */
-        uint64_t wpc = prof[k].cycles ? prof[k].weight_bytes * 100u / prof[k].cycles : 0;
+        uint64_t wpc = prof[k].global[G_CYCLES] ? prof[k].weight_bytes * 100u / prof[k].global[G_CYCLES] : 0;
         gpgpu_printf("%-16s %8u %7u.%02u %7u.%02u %4u.%u %8u.%u", kind_name[k], (unsigned)(prof[k].launches / (uint32_t)tokens),
                      (unsigned)(wall_x100 / 100), (unsigned)(wall_x100 % 100), (unsigned)(gpu_x100 / 100),
                      (unsigned)(gpu_x100 % 100), (unsigned)(share / 10), (unsigned)(share % 10), (unsigned)(per / 10),
@@ -121,6 +158,44 @@ static void prof_report(int tokens, uint32_t clock_khz)
     if (cycles)
         gpgpu_printf("weights: %u bytes per token; GPU %u.%02u bytes/cycle overall\n", (unsigned)(bytes / (uint64_t)tokens),
                      (unsigned)(bytes * 100u / cycles / 100u), (unsigned)(bytes * 100u / cycles % 100u));
+    if (!cycles)
+        return;
+
+    /* Where the warp's cycles go (each GPU cycle is in exactly one leaf), in % of the kind's cycles */
+    gpgpu_printf("\nwarp cycles by leaf, %% of each kernel's GPU cycles\n%-16s", "kernel");
+    for (int i = 0; i < (int)PERF_LEAVES; i++)
+        gpgpu_printf(" %8s", leaf_name[i]);
+    gpgpu_printf("\n");
+    for (int k = 0; k < P_KINDS; k++) {
+        uint64_t c = prof[k].global[G_CYCLES];
+        if (prof[k].launches == 0 || c == 0)
+            continue;
+        gpgpu_printf("%-16s", kind_name[k]);
+        for (int i = 0; i < (int)PERF_LEAVES; i++) {
+            uint64_t x = prof[k].leaf[i] * 1000u / c;
+            gpgpu_printf(" %6u.%u", (unsigned)(x / 10), (unsigned)(x % 10));
+        }
+        gpgpu_printf("\n");
+    }
+
+    /* The DDR read channel: per read burst (AR) and per warp load instruction */
+    gpgpu_printf("\nDDR reads per kernel (per token): bursts, beats, burst lifetime AR->RLAST, R wait = no beat owed yet\n");
+    gpgpu_printf("%-16s %9s %9s %10s %10s %12s %12s\n", "kernel", "bursts", "beats", "life cyc", "R wait %",
+                 "ld_data/ld", "cyc/128B");
+    for (int k = 0; k < P_KINDS; k++) {
+        uint64_t *g = prof[k].global, ar = g[G_AR_TRANSFER];
+        if (prof[k].launches == 0 || ar == 0)
+            continue;
+        uint64_t warp_loads = g[G_RD_LANE_LOADS] / 32u ? g[G_RD_LANE_LOADS] / 32u : 1u;
+        uint64_t life = g[G_RD_OWED_SUM] * 10u / ar;                        /* x 10 */
+        uint64_t wait = g[G_CYCLES] ? g[G_R_WAIT] * 1000u / g[G_CYCLES] : 0; /* % x 10 */
+        uint64_t per_ld = prof[k].leaf[5] * 10u / warp_loads;               /* ld_data cycles per warp load, x 10 */
+        uint64_t per_128 = prof[k].weight_bytes ? g[G_CYCLES] * 1280u / prof[k].weight_bytes : 0; /* x 10 */
+        gpgpu_printf("%-16s %9u %9u %8u.%u %8u.%u %10u.%u %10u.%u\n", kind_name[k], (unsigned)(ar / (uint64_t)tokens),
+                     (unsigned)(g[G_R_TRANSFER] / (uint64_t)tokens), (unsigned)(life / 10), (unsigned)(life % 10),
+                     (unsigned)(wait / 10), (unsigned)(wait % 10), (unsigned)(per_ld / 10), (unsigned)(per_ld % 10),
+                     (unsigned)(per_128 / 10), (unsigned)(per_128 % 10));
+    }
 }
 
 #define DEV(addr) ((void *)(uintptr_t)(addr))
@@ -200,6 +275,9 @@ static void trace_quant(const char *name, int n)
 
 static void *sym(gpgpu_symbol_t s) { return gpgpu_symbol_address(s); }
 
+#include "display.h"
+static int32_t disp_top[15], disp_heat[LLM_MAX_LAYERS * LLM_HEAT_BINS];
+
 static void gemv_kind(int kind, matrix_t m, int32_t *out, int accumulate)
 {
     uint32_t info = (uint32_t)m.cols_pad | (uint32_t)m.ew << 16 | (uint32_t)(accumulate != 0) << 31;
@@ -254,7 +332,8 @@ static int step(int tok, int pos)
         T(trace_device(N("k"), kc, KV));
         T(trace_device(N("v"), vc, KV));
         llm_attention_t at = {(uint32_t)(uintptr_t)q, (uint32_t)(uintptr_t)k_cache(l), (uint32_t)(uintptr_t)v_cache(l),
-                              (uint32_t)(uintptr_t)exp_t, (uint32_t)(uintptr_t)sym(llm_sym_llm_probs),
+                              (uint32_t)(uintptr_t)exp_t,
+                              (uint32_t)(uintptr_t)((int32_t *)sym(llm_sym_llm_probs) + (size_t)l * NH * S),
                               (uint32_t)(uintptr_t)att, pos, HS, KV, NH / NKV, (int)hdr[H_ISQ], S};
         prof_begin();
         GPGPU_CHECK(gpgpu_memcpy_to_symbol(llm_sym_llm_attn, &at, sizeof at, 0));
@@ -283,10 +362,26 @@ static int step(int tok, int pos)
     T(trace_quant("norm_final", D));
     gemv_kind(P_CLS, emb, logits, 0);
     T(trace_symbol("logits", llm_sym_llm_logits, V));
-    prof_begin();
-    GPGPU_CHECK(gpgpu_launch(llm_argmax, gpgpu_dim3(1), logits, V, (int32_t *)sym(llm_sym_llm_token)));
-    GPGPU_CHECK(gpgpu_memcpy_from_symbol(result, llm_sym_llm_token, sizeof result, 0));
-    prof_end(P_ARGMAX, 0);
+    if (disp.on) {
+        /* the top 5 (top[0] is the argmax's token) and the attention heat */
+        int binw = (pos + LLM_HEAT_BINS) / LLM_HEAT_BINS;
+        prof_begin();
+        GPGPU_CHECK(gpgpu_launch(llm_topk, gpgpu_dim3(1), logits, V, exp_t, (int32_t *)sym(llm_sym_llm_top)));
+        GPGPU_CHECK(gpgpu_memcpy_from_symbol(disp_top, llm_sym_llm_top, sizeof disp_top, 0));
+        prof_end(P_TOPK, 0);
+        prof_begin();
+        GPGPU_CHECK(gpgpu_launch(llm_heat_bins, gpgpu_dim3((uint32_t)L), (const int32_t *)sym(llm_sym_llm_probs), NH, S,
+                                 pos, LLM_HEAT_BINS, binw, (int32_t *)sym(llm_sym_llm_heat)));
+        GPGPU_CHECK(gpgpu_memcpy_from_symbol(disp_heat, llm_sym_llm_heat, 4u * (uint32_t)(L * LLM_HEAT_BINS), 0));
+        prof_end(P_HEAT, 0);
+        result[0] = disp_top[0];
+        result[1] = disp_top[5];
+    } else {
+        prof_begin();
+        GPGPU_CHECK(gpgpu_launch(llm_argmax, gpgpu_dim3(1), logits, V, (int32_t *)sym(llm_sym_llm_token)));
+        GPGPU_CHECK(gpgpu_memcpy_from_symbol(result, llm_sym_llm_token, sizeof result, 0));
+        prof_end(P_ARGMAX, 0);
+    }
     T(record("token", result, 1, NULL, 0));
     return result[0];
 }
@@ -331,9 +426,11 @@ int gpgpu_main(int argc, char **argv)
     const char *path = argc > 2 ? argv[2] : "weights.bin";
     int trace_tokens = argc > 3 ? atoi(argv[3]) : 0;
     profiling = argc > 5 ? atoi(argv[5]) : 0;
+    int display = argc > 6 ? atoi(argv[6]) : 0, display_ready = 0;
     gpgpu_properties_t props;
 
     GPGPU_CHECK(gpgpu_get_properties(&props));
+    vdma_report("at start");
     if (load_weights(path))
         return 1;
     hdr = (const uint32_t *)DEV(LLM_WEIGHTS);
@@ -350,10 +447,13 @@ int gpgpu_main(int argc, char **argv)
         gpgpu_printf("the model is larger than the program's buffers\n");
         return 1;
     }
-    if ((uintptr_t)sym(llm_sym_llm_probs) + 4u * LLM_MAX_HEADS * LLM_MAX_SEQ > LLM_WEIGHTS) {
-        gpgpu_printf("the program's data overlaps the weights\n");
-        return 1;
-    }
+    const gpgpu_symbol_t syms[] = {llm_sym_llm_probs, llm_sym_llm_rows, llm_sym_llm_text, llm_sym_llm_tiles,
+                                   llm_sym_llm_logits, llm_sym_llm_heat};
+    for (unsigned i = 0; i < sizeof syms / sizeof syms[0]; i++)
+        if ((uint64_t)syms[i].address + syms[i].bytes > LLM_WEIGHTS) {
+            gpgpu_printf("the program's data overlaps the weights\n");
+            return 1;
+        }
     gpgpu_printf("llm on the %s: dim %d, hidden %d, %d layers, %d heads (%d kv), vocab %d, seq %d\n", props.backend,
                  D, H, L, NH, NKV, V, S);
     /* The weights as they are in memory: compare with tools/llm.py checksum <weights.bin> */
@@ -361,6 +461,14 @@ int gpgpu_main(int argc, char **argv)
     for (uint32_t i = 0; i < hdr[H_FILE_SIZE] / 4u; i++)
         sum = ((sum << 5) | (sum >> 27)) ^ hdr[i];
     gpgpu_printf("weights checksum 0x%08x (%u bytes)\n", (unsigned)sum, (unsigned)hdr[H_FILE_SIZE]);
+    if (argc > 8) { /* per-MiB FNV-1a, to find damaged parts: tools/llm.py chunks */
+        for (uint32_t c = 0; c * 262144u < hdr[H_FILE_SIZE] / 4u; c++) {
+            uint32_t h = 2166136261u, end = (c + 1) * 262144u < hdr[H_FILE_SIZE] / 4u ? (c + 1) * 262144u : hdr[H_FILE_SIZE] / 4u;
+            for (uint32_t i = c * 262144u; i < end; i++)
+                h = (h ^ hdr[i]) * 16777619u;
+            gpgpu_printf("MiB %u: 0x%08x\n", (unsigned)c, (unsigned)h);
+        }
+    }
 
     if (trace_tokens > 0) {
         trace = fopen(argc > 4 ? argv[4] : "trace.bin", "wb");
@@ -370,10 +478,36 @@ int gpgpu_main(int argc, char **argv)
     if (tokens > S - 1)
         tokens = S - 1;
 
+    disp.model = D == 64 ? "stories260K" : D == 288 ? "stories15M" : D == 512 ? "stories42M" : D == 768 ? "stories110M" : "llama";
+    for (uint32_t i = 0; i < hdr[H_N_MATS]; i++) {
+        matrix_t m = matrix((int)i);
+        disp.weight_bytes += (uint32_t)(m.rows_pad * m.cols_pad);
+    }
+
     int tok = (int)hdr[H_BOS], prev = tok;
     uint32_t t0 = gpgpu_time_ms();
     int n = 0;
     for (int pos = 0; pos < tokens; pos++) {
+        /* d: the display off or on */
+        int key = gpgpu_key();
+        if (key == 'd' || key == 'D')
+            display = !display;
+        if (display && !display_ready) {
+            disp.fb = gpgpu_framebuffer(0);
+            GPGPU_CHECK(gpgpu_display(0));
+            display_setup();
+            display_ready = 1;
+            vdma_report("after display(0)");
+        }
+        if (!display && disp.on) { /* switching off: say so, then nothing more */
+            clear_panel(P_RATE, B_PANEL);
+            puts_at(P_RATE, 1, 0, "RENDER OFF  (d)", C_MAGENTA);
+            display_flush();
+        }
+        if (display && !disp.on && display_ready && disp.frames)
+            memset(disp.dirty, 1, sizeof disp.dirty); /* switching back on: redraw everything */
+        disp.on = display;
+
         if (trace && pos == trace_tokens) {
             fclose(trace);
             trace = NULL;
@@ -383,12 +517,55 @@ int gpgpu_main(int argc, char **argv)
         if (next == (int)hdr[H_EOS] || next == (int)hdr[H_BOS])
             break;
         print_token(tok, next);
+        if (disp.on) {
+            uint64_t t = now_us();
+            story_add(tok, next);
+            disp.t_hist[disp.frames++ % 8] = t;
+            layout_story();
+            layout_next(disp_top);
+            layout_att(disp_heat, pos);
+            layout_stats(pos);
+            prof_begin();
+            display_flush();
+            prof_end(P_DRAW, 0);
+            GPGPU_CHECK(gpgpu_synchronize());
+            disp.render_us = now_us() - t;
+        }
         prev = tok;
         tok = next;
     }
     (void)prev;
     if (profiling)
         prof_report(n, props.clock_khz);
+    if (display_ready)
+        vdma_report("at the end");
+    if (display_ready) {
+        /* The frame as drawn: a checksum of the title and story (x < 800), which
+         * do not depend on timing, the same on the board and in the simulator */
+        static uint32_t px[LLM_FB_WIDTH * LLM_FB_HEIGHT];
+        GPGPU_CHECK(gpgpu_memcpy(px, disp.fb, sizeof px, GPGPU_DEVICE_TO_HOST));
+        uint32_t sum = 2166136261u; /* FNV-1a over the pixels */
+        for (int yy = 0; yy < LLM_FB_HEIGHT; yy++)
+            for (int xx = 0; xx < 800; xx++)
+                sum = (sum ^ px[yy * LLM_FB_WIDTH + xx]) * 16777619u;
+        gpgpu_printf("\nframe checksum (title and story) 0x%08x, pixel (40,40) 0x%06x\n", (unsigned)sum,
+                     (unsigned)px[40 * LLM_FB_WIDTH + 40]);
+    }
+#ifndef SDT
+    if (display_ready) { /* the simulator: the last frame as a PPM */
+        static uint32_t px[LLM_FB_WIDTH * LLM_FB_HEIGHT];
+        static uint8_t rgb[LLM_FB_WIDTH * LLM_FB_HEIGHT * 3];
+        GPGPU_CHECK(gpgpu_memcpy(px, disp.fb, sizeof px, GPGPU_DEVICE_TO_HOST));
+        for (int i = 0; i < LLM_FB_WIDTH * LLM_FB_HEIGHT; i++)
+            rgb[3 * i] = (uint8_t)(px[i] >> 16), rgb[3 * i + 1] = (uint8_t)(px[i] >> 8), rgb[3 * i + 2] = (uint8_t)px[i];
+        FILE *f = fopen(argc > 7 ? argv[7] : "llm_frame.ppm", "wb");
+        if (f != NULL) {
+            fprintf(f, "P6\n%d %d\n255\n", LLM_FB_WIDTH, LLM_FB_HEIGHT);
+            fwrite(rgb, 1, sizeof rgb, f);
+            fclose(f);
+        }
+    }
+#endif
     uint32_t ms = gpgpu_time_ms() - t0;
     if (trace)
         fclose(trace);

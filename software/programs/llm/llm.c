@@ -14,6 +14,7 @@
 
 #include "gpgpu_device.h"
 #include "gpgpu_math.h"
+#include "llm_font.h"
 
 #define LANES GPGPU_NUM_CORES
 
@@ -30,13 +31,27 @@ GPGPU_DEVICE int32_t llm_h3[LLM_MAX_HIDDEN];    /* FFN up */
 GPGPU_DEVICE int32_t llm_logits[LLM_MAX_VOCAB];
 GPGPU_DEVICE int8_t llm_xq[LLM_MAX_HIDDEN] __attribute__((aligned(128))); /* a matrix input */
 GPGPU_DEVICE int32_t llm_scale[2];              /* its scale: s_m, s_x */
-GPGPU_DEVICE int32_t llm_probs[LLM_MAX_HEADS * LLM_MAX_SEQ]; /* attention scores, then weights */
+GPGPU_DEVICE int32_t llm_probs[LLM_MAX_LAYERS * LLM_MAX_HEADS * LLM_MAX_SEQ]; /* [layer][head][pos] weights */
 GPGPU_DEVICE int32_t llm_token[2];              /* argmax: index, value */
 GPGPU_DEVICE llm_attention_t llm_attn;          /* attention's settings */
 
-/* Shared memory for the reductions across the lanes */
+/* Display (llm.h): top 5, attention heat, the screen's panels and cells */
+GPGPU_DEVICE int32_t llm_top[15];               /* 5 indices, 5 logits, 5 probabilities (Q16) */
+GPGPU_DEVICE int32_t llm_heat[LLM_MAX_LAYERS * LLM_HEAT_BINS];
+GPGPU_DEVICE llm_screen_t llm_screen;
+GPGPU_DEVICE llm_panel_t llm_panels[LLM_MAX_PANELS];
+GPGPU_DEVICE uint32_t llm_tiles[LLM_TILES_X * LLM_TILES_Y];
+GPGPU_DEVICE uint8_t llm_text[LLM_TEXT_BYTES];
+GPGPU_DEVICE uint8_t llm_attr[LLM_TEXT_BYTES];
+GPGPU_DEVICE uint32_t llm_palette[LLM_PALETTE_WORDS];
+GPGPU_DEVICE uint32_t llm_rows[LLM_FB_HEIGHT];  /* background colour per screen row */
+GPGPU_CONSTANT const uint32_t llm_font[LLM_FONT_WORDS] = LLM_FONT_INIT;
+
+/* Shared memory for the reductions across the lanes, and the top-5 merge */
 GPGPU_SHARED volatile int32_t red_a[LANES];
 GPGPU_SHARED volatile int32_t red_b[LANES];
+GPGPU_SHARED volatile int32_t top_v[5 * LANES];
+GPGPU_SHARED volatile int32_t top_i[5 * LANES];
 
 /* ---- Lane helpers ------------------------------------------------------ */
 
@@ -424,6 +439,158 @@ GPGPU_GLOBAL void llm_argmax(const int32_t *v, int n, int32_t *result)
     }
     result[0] = at;
     result[1] = best;
+}
+
+/* ---- Display kernels (only launched with the display on) -------------- */
+
+/*
+ * The 5 largest of n logits (the first index wins ties, so top[0] is
+ * llm_argmax's token) and their softmax probabilities in Q16. Each lane keeps
+ * its own sorted 5 with masks; the 160 candidates are then merged in shared
+ * memory, the same way in every lane. Launch over 1 block.
+ */
+GPGPU_GLOBAL void llm_topk(const int32_t *v, int n, const int32_t *exp_table, int32_t *result)
+{
+    const int l = lane();
+    int32_t bv[5], bi[5];
+
+    #pragma GCC unroll 5
+
+    for (int k = 0; k < 5; k++) {
+        bv[k] = INT32_MIN;
+        bi[k] = 0;
+    }
+    for (int i = 0; i < n / LANES; i++) {
+        int32_t x = v[l + LANES * i], at = l + LANES * i;
+        int32_t c[5];
+        #pragma GCC unroll 5
+        for (int k = 0; k < 5; k++)
+            c[k] = mask_of(x > bv[k]);
+        #pragma GCC unroll 5
+        for (int k = 4; k > 0; k--) {
+            bv[k] = select_mask(c[k - 1], bv[k - 1], select_mask(c[k], x, bv[k]));
+            bi[k] = select_mask(c[k - 1], bi[k - 1], select_mask(c[k], at, bi[k]));
+        }
+        bv[0] = select_mask(c[0], x, bv[0]);
+        bi[0] = select_mask(c[0], at, bi[0]);
+    }
+    #pragma GCC unroll 5
+    for (int k = 0; k < 5; k++) {
+        top_v[5 * l + k] = bv[k];
+        top_i[5 * l + k] = bi[k];
+    }
+    gpgpu_syncthreads();
+
+    int32_t tv[5], ti[5];
+    #pragma GCC unroll 5
+    for (int k = 0; k < 5; k++) {
+        int32_t best = INT32_MIN, idx = 0x7FFFFFFF, slot = 0;
+        for (int j = 0; j < 5 * LANES; j++) {
+            int32_t ov = top_v[j], oi = top_i[j];
+            int32_t m = mask_of((ov > best) | ((ov == best) & (oi < idx)));
+            best = select_mask(m, ov, best);
+            idx = select_mask(m, oi, idx);
+            slot = select_mask(m, j, slot);
+        }
+        tv[k] = best;
+        ti[k] = idx;
+        gpgpu_syncthreads();
+        top_v[slot] = INT32_MIN; /* the same store in every lane */
+        top_i[slot] = 0x7FFFFFFF;
+        gpgpu_syncthreads();
+    }
+
+    int32_t total = 0;
+    for (int i = 0; i < n / LANES; i++)
+        total += exp_neg(tv[0] - v[l + LANES * i], exp_table);
+    total = lanes_sum(total);
+    #pragma GCC unroll 5
+    for (int k = 0; k < 5; k++) {
+        u64 e = (u64)(uint32_t)exp_neg(tv[0] - tv[k], exp_table);
+        result[k] = ti[k];
+        result[5 + k] = tv[k];
+        result[10 + k] = (int32_t)udiv64_uniform(e << 16, (u64)(uint32_t)total);
+    }
+}
+
+/*
+ * Attention heat of layer = block x: for each of `bins` position bins
+ * (binw positions each, up to pos), the largest over its positions of the
+ * weights summed over the heads (Q16; nh * 65536 at most). probs is
+ * [layer][head][seq]. Launch over n_layers blocks.
+ */
+GPGPU_GLOBAL void llm_heat_bins(const int32_t *probs, int nh, int seq, int pos, int bins, int binw, int32_t *out)
+{
+    const int l = lane();
+    const uint32_t layer = gpgpu_block_idx_x();
+    const int32_t *pl = probs + layer * (uint32_t)nh * (uint32_t)seq;
+
+    for (int c = 0; c < (bins + LANES - 1) / LANES; c++) {
+        int b = imin(l + LANES * c, bins - 1);
+        int32_t m = 0;
+        for (int i = 0; i < binw; i++) {
+            int t = b * binw + i;
+            int32_t valid = mask_of(t <= pos);
+            t = imin(t, pos);
+            int32_t sum = 0;
+            for (int h = 0; h < nh; h++)
+                sum += pl[h * seq + t];
+            m = imax(m, sum & valid);
+        }
+        out[layer * (uint32_t)bins + b] = m;
+    }
+}
+
+/*
+ * Draw the screen's dirty tiles: block b draws tile tiles[b], 32 x 16 pixels,
+ * lane i its column i. The tile's panel is the same in every lane; in a text
+ * panel the tile lies in one row of cells (y0 a multiple of 16, cells at least
+ * 16 high), so each lane loads its cell, colours and glyph once and then
+ * stores 16 rows. Launch over the number of dirty tiles.
+ */
+GPGPU_GLOBAL void llm_draw(const llm_screen_t *sc)
+{
+    const int l = lane();
+    const uint32_t tile = ((const uint32_t *)sc->tiles)[gpgpu_block_idx_x()];
+    const int tx = (int)(tile & 0xFFu), ty = (int)((tile >> 8) & 0xFFu);
+    const llm_panel_t *p = (const llm_panel_t *)sc->panels + (tile >> 16);
+    const int x = tx * LLM_TILE_W + l, y = ty * LLM_TILE_H;
+    uint32_t *out = (uint32_t *)sc->fb + y * LLM_FB_WIDTH + x;
+    const uint32_t kind = p->kind;
+
+    if ((kind & PANEL_KIND) == PANEL_FILL_ROWS) {
+        const uint32_t *rows = (const uint32_t *)sc->rows + y;
+        for (int r = 0; r < LLM_TILE_H; r++)
+            out[r * LLM_FB_WIDTH] = rows[r];
+        return;
+    }
+    if ((kind & PANEL_KIND) == PANEL_FILL) {
+        uint32_t c = ((const uint32_t *)p->bg)[0];
+        for (int r = 0; r < LLM_TILE_H; r++)
+            out[r * LLM_FB_WIDTH] = c;
+        return;
+    }
+
+    const int shift = (int)p->shift;
+    const int lx = x - p->x0, ly = y - p->y0;
+    const int cell = (ly >> (4 + shift)) * (int)p->cols + (lx >> (3 + shift));
+    const uint32_t ch = ((const uint8_t *)p->text)[cell];
+    const uint32_t at = ((const uint8_t *)p->attr)[cell];
+    const uint32_t fg = ((const uint32_t *)p->fg)[at & 15u];
+    const uint32_t bg = ((const uint32_t *)p->bg)[at >> 4];
+    const uint32_t *g = (const uint32_t *)sc->font + ch * 4u;
+    const uint32_t g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
+    const int bit = 7 - ((lx >> shift) & 7);
+    const uint32_t *grad = (const uint32_t *)p->grad;
+    const int gradient = (kind & PANEL_GRADIENT) != 0;
+
+    for (int r = 0; r < LLM_TILE_H; r++) {
+        int gr = ((ly + r) >> shift) & 15; /* the same in every lane */
+        uint32_t w = gr < 8 ? (gr < 4 ? g0 : g1) : (gr < 12 ? g2 : g3);
+        uint32_t on = (w >> (8 * (gr & 3) + bit)) & 1u;
+        uint32_t f = gradient ? grad[gr] : fg;
+        out[r * LLM_FB_WIDTH] = (uint32_t)select_mask(mask_of((int)on), (int)f, (int)bg);
+    }
 }
 
 #endif /* __riscv */

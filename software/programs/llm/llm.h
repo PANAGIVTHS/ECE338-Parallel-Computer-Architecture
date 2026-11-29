@@ -32,6 +32,7 @@
 #define LLM_MAX_VOCAB  32000
 #define LLM_MAX_HEADS  12
 #define LLM_MAX_SEQ    1024
+#define LLM_MAX_LAYERS 12
 
 /* weights.bin header: 64 words (tools/intmodel.py, H_*) */
 #define LLM_MAGIC   0x514D4C4Cu /* "LLMQ" */
@@ -54,6 +55,47 @@ typedef struct {
     uint32_t q, k_cache, v_cache, exp_table, probs, out; /* device addresses */
     int32_t pos, head_size, kv_dim, kv_mul, isq, seq;
 } llm_attention_t;
+
+/* ---- Display (optional; host.c display.h, kernels llm_topk/llm_heat/llm_draw) ----
+ *
+ * A text mode: the host lays out character and attribute grids (one per
+ * panel), and the GPU draws only the 32 x 16 tiles whose cells changed. Bars,
+ * heat cells and the sparkline are glyphs of the font (tools/font.py), so every
+ * panel is text. A tile belongs to one panel, so the renderer's branches are the
+ * same in every lane. */
+#define LLM_FB_WIDTH   1280
+#define LLM_FB_HEIGHT  720
+#define LLM_TILE_W     32
+#define LLM_TILE_H     16
+#define LLM_TILES_X    (LLM_FB_WIDTH / LLM_TILE_W)
+#define LLM_TILES_Y    (LLM_FB_HEIGHT / LLM_TILE_H)
+#define LLM_TEXT_BYTES 4096 /* all panels' cells */
+#define LLM_MAX_PANELS 16
+#define LLM_PALETTE_WORDS 128
+#define LLM_HEAT_BINS  48
+
+enum {
+    PANEL_TEXT = 0,      /* cells of chars and attributes */
+    PANEL_FILL_ROWS = 1, /* no text: the colour of each screen row (llm_screen_t.rows) */
+    PANEL_FILL = 2,      /* no text: bg[0] */
+    PANEL_KIND = 3,
+    PANEL_GRADIENT = 4   /* text whose colour follows the glyph row (grad) */
+};
+
+/* A panel: a rectangle of whole tiles. Text is 8 x 16 glyphs scaled by
+ * 1 << shift; a cell's attribute is fg index (bits 0-3) | bg index (4-7). */
+typedef struct {
+    uint32_t kind;
+    int32_t x0, y0;     /* pixel origin; y0 a multiple of 16 */
+    uint32_t cols, shift;
+    uint32_t text, attr; /* device addresses of cols x rows chars and attributes */
+    uint32_t fg, bg;     /* device addresses of 16 colours each */
+    uint32_t grad;       /* 16 colours by glyph row (PANEL_GRADIENT) */
+} llm_panel_t;
+
+typedef struct {
+    uint32_t fb, font, rows, panels, tiles; /* device addresses; tiles: x | y << 8 | panel << 16 */
+} llm_screen_t;
 
 /* Fixed point */
 #define LLM_G_FRAC    12
