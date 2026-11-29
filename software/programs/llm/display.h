@@ -39,6 +39,7 @@ static struct {
     char story[16384];
     uint16_t story_tok[16384];
     int story_len, tokens;
+    int prompt_done, prompt_n; /* the prompt's progress, under the question; 0 once answering */
     /* speed */
     uint64_t t_last, t_hist[8];
     float rate_hist[48];
@@ -188,13 +189,14 @@ static void display_setup(void)
 
 /* ---- Per token --------------------------------------------------------- */
 
-static void story_text(const char *s) /* text that is not a generated token */
+#define STORY_FIXED 0xFFFFu /* story_tok of text that is not a generated token */
+
+static void story_text(const char *s) /* the question: cyan, not a token */
 {
     for (; *s && disp.story_len < (int)sizeof disp.story; s++) {
         disp.story[disp.story_len] = *s;
-        disp.story_tok[disp.story_len++] = (uint16_t)disp.tokens;
+        disp.story_tok[disp.story_len++] = STORY_FIXED;
     }
-    disp.tokens++;
 }
 
 static void story_add(int prev, int tok)
@@ -248,12 +250,25 @@ static void layout_story(void)
     for (int r = 0; r < n - first; r++) {
         for (int i = start[first + r], c = 1; i < end[first + r]; i++, c++) {
             int age = newest - disp.story_tok[i];
-            int attr = age == 0 ? (B_HIGHLIGHT << 4 | C_AMBER) : age <= 4 ? C_AGE1 + age - 1 : C_WHITE;
+            int attr = disp.story_tok[i] == STORY_FIXED ? C_CYAN
+                     : age == 0                         ? (B_HIGHLIGHT << 4 | C_AMBER)
+                     : age <= 4                         ? C_AGE1 + age - 1
+                                                        : C_WHITE;
             put(P_STORY, c, r, printable((unsigned char)disp.story[i]), attr);
         }
     }
     int r = n - first - 1, c = 1 + end[n - 1] - start[n - 1];
-    put(P_STORY, c, r, G_CELL, C_CYAN); /* the cursor */
+    if (disp.prompt_n > 0) { /* Processing prompt [#####.....] 5/16 */
+        char count[16];
+        const int bar = 16, done = disp.prompt_done * bar / disp.prompt_n;
+        puts_at(P_STORY, c, r, "Processing prompt", C_DIM);
+        for (int b = 0; b < bar; b++)
+            put(P_STORY, c + 18 + b, r, G_CELL, b < done ? C_CYAN : C_TRACK);
+        snprintf(count, sizeof count, "%d/%d", disp.prompt_done, disp.prompt_n);
+        puts_at(P_STORY, c + 19 + bar, r, count, C_DIM);
+    } else {
+        put(P_STORY, c, r, G_CELL, C_CYAN); /* the cursor */
+    }
 }
 
 static void layout_next(const int32_t *top)

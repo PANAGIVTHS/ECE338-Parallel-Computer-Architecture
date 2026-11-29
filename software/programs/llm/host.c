@@ -694,11 +694,31 @@ int gpgpu_main(int argc, char **argv)
     if (np + tokens > S)
         tokens = S - np;
 
+    /* The display starts fresh once the question is in: the question, then the
+     * prompt's progress until the answer starts */
+    if (display) {
+        disp.fb = gpgpu_framebuffer(0);
+        GPGPU_CHECK(gpgpu_display(0));
+        display_setup();
+        display_ready = 1;
+        disp.on = 1;
+    }
+    if (np > 1 && question[0]) {
+        story_text("You: "), story_text(question), story_text("\n\n");
+        disp.prompt_n = np;
+    }
+
     int tok = prompt[0], prev = tok;
     uint32_t t0 = gpgpu_time_ms(), t_prompt = 0;
     int n = 0;
     for (int pos = 0; pos < np - 1 + tokens; pos++) {
         if (pos < np - 1) { /* a prompt token: only the KV cache matters */
+            if (disp.on) {
+                disp.prompt_done = pos;
+                layout_story();
+                display_flush();
+                GPGPU_CHECK(gpgpu_synchronize());
+            }
             step(prompt[pos], pos, 0);
             continue;
         }
@@ -708,8 +728,7 @@ int gpgpu_main(int argc, char **argv)
             t0 = gpgpu_time_ms();
             if (np > 1)
                 gpgpu_printf("[prompt in %u ms]\nSmolLM2: ", (unsigned)t_prompt);
-            if (question[0] && chat_byte)
-                story_text("You: "), story_text(question), story_text("\n\n");
+            disp.prompt_done = disp.prompt_n = 0; /* the answer replaces the progress line */
         }
         /* d: the display off or on */
         int key = gpgpu_key();
