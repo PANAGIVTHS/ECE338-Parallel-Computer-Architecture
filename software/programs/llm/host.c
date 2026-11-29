@@ -2,7 +2,7 @@
  * llm: the host program. Runs a llama2.c model (weights.bin, from tools/llm.py
  * export) on the GPU one token at a time, greedily, and prints the story.
  *
- *   gpgpu_main([tokens [weights.bin [trace_tokens trace.bin [profile [display [frame.ppm]]]]]])
+ *   gpgpu_main([tokens [weights.bin [trace_tokens trace.bin [profile [display [frame.ppm]]]]]] [q=question])
  *
  * tokens: how many to generate (default 64). weights.bin is read into GMEM at
  * LLM_WEIGHTS in the simulator; on the board it must be there already (the
@@ -18,6 +18,11 @@
  * the speed are drawn on HDMI (display.h); the key d turns the display off and
  * on while the story runs. Off, nothing of it runs. In the simulator the last
  * frame is written to frame.ppm (default llm_frame.ppm).
+ *
+ * A chat model (weights.bin with a chat section, e.g. SmolLM2-Instruct)
+ * answers q=question, with _ for spaces (the monitor's arguments have none):
+ * the A9 encodes the question with the model's byte-level BPE, puts it in the
+ * chat template and runs those tokens first; then `tokens` are generated.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -306,7 +311,9 @@ static void quant(const int32_t *x, const int32_t *g, int n, int norm)
 
 #define PROF(kind, call) do { prof_begin(); call; prof_end(kind, 0); } while (0)
 
-static int step(int tok, int pos)
+/* need = 0: a prompt token whose next-token choice is not needed (no
+ * classifier, no argmax); returns -1 then */
+static int step(int tok, int pos, int need)
 {
     char name[32];
     int32_t *x = sym(llm_sym_llm_x), *q = sym(llm_sym_llm_q), *att = sym(llm_sym_llm_att);
@@ -358,6 +365,8 @@ static int step(int tok, int pos)
         T(trace_symbol(N("x_ffn"), llm_sym_llm_x, D));
 #undef N
     }
+    if (!need)
+        return -1;
     quant(x, rms_gain(2 * L), D, 1);
     T(trace_quant("norm_final", D));
     gemv_kind(P_CLS, emb, logits, 0);
@@ -401,6 +410,125 @@ static void print_token(int prev, int tok)
     gpgpu_printf("%.*s", n, p);
 }
 
+/* ---- Chat: byte-level BPE (tools/bpe.py, the same steps) ---------------- */
+
+#define MERGE_SLOTS (1u << 17)
+static uint32_t merge_key[MERGE_SLOTS];
+static int32_t merge_rank[MERGE_SLOTS], merge_to[MERGE_SLOTS];
+static const int32_t *chat_byte, *chat_prefix, *chat_suffix;
+static int chat_n_prefix, chat_n_suffix;
+
+static uint32_t merge_slot(uint32_t key) { return (key * 2654435761u) >> 15; }
+
+static int chat_init(void)
+{
+    if (hdr[H_CHAT] == 0)
+        return 0;
+    const int32_t *c = (const int32_t *)DEV(LLM_WEIGHTS + hdr[H_CHAT]);
+    if ((uint32_t)c[0] != LLM_CHAT_MAGIC)
+        return 0;
+    int n = c[1];
+    const int32_t *m = c + 4 + 256;
+    chat_byte = c + 4;
+    chat_prefix = m + 3 * n, chat_n_prefix = c[2];
+    chat_suffix = chat_prefix + c[2], chat_n_suffix = c[3];
+    memset(merge_rank, 0xFF, sizeof merge_rank);
+    for (int r = 0; r < n; r++) {
+        uint32_t key = (uint32_t)m[3 * r] << 16 | (uint32_t)m[3 * r + 1];
+        uint32_t s = merge_slot(key);
+        while (merge_rank[s] >= 0 && merge_key[s] != key)
+            s = (s + 1) & (MERGE_SLOTS - 1);
+        if (merge_rank[s] < 0) /* the first, lowest rank, wins */
+            merge_key[s] = key, merge_rank[s] = r, merge_to[s] = m[3 * r + 2];
+    }
+    return 1;
+}
+
+static int merge_find(int a, int b, int *to)
+{
+    uint32_t key = (uint32_t)a << 16 | (uint32_t)b;
+    for (uint32_t s = merge_slot(key); merge_rank[s] >= 0; s = (s + 1) & (MERGE_SLOTS - 1))
+        if (merge_key[s] == key) {
+            *to = merge_to[s];
+            return merge_rank[s];
+        }
+    return -1;
+}
+
+static int bpe_piece(const unsigned char *p, int n, int32_t *out)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++)
+        if (chat_byte[p[i]] >= 0)
+            out[k++] = chat_byte[p[i]];
+    for (;;) {
+        int best = -1, at = -1, to = 0;
+        for (int i = 0; i + 1 < k; i++) {
+            int t, r = merge_find(out[i], out[i + 1], &t);
+            if (r >= 0 && (best < 0 || r < best))
+                best = r, at = i, to = t;
+        }
+        if (best < 0)
+            break;
+        out[at] = to;
+        memmove(out + at + 1, out + at + 2, (size_t)(k - at - 2) * sizeof *out);
+        k--;
+    }
+    return k;
+}
+
+static int is_letter(int c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 128; }
+static int is_digit(int c) { return c >= '0' && c <= '9'; }
+static int is_space(int c) { return c == ' ' || (c >= 9 && c <= 13); }
+static int is_other(int c) { return !is_space(c) && !is_letter(c) && !is_digit(c); }
+
+/* GPT-2's split ('s 't 're 've 'm 'll 'd, " ?" letters | digits | others,
+ * whitespace) of a run without digits, each piece BPE-encoded */
+static int bpe_run(const unsigned char *s, int n, int32_t *out)
+{
+    static const char *const suf[7] = {"s", "t", "re", "ve", "m", "ll", "d"};
+    int k = 0, i = 0;
+    while (i < n) {
+        int j = i, e = -1;
+        if (s[i] == '\'')
+            for (int q = 0; q < 7 && e < 0; q++) {
+                int len = (int)strlen(suf[q]);
+                if (i + 1 + len <= n && memcmp(s + i + 1, suf[q], (size_t)len) == 0)
+                    e = i + 1 + len;
+            }
+        if (e < 0) {
+            j = s[i] == ' ' && i + 1 < n ? i + 1 : i;
+            int (*cls)(int) = is_letter(s[j]) ? is_letter : is_digit(s[j]) ? is_digit : is_other(s[j]) ? is_other : NULL;
+            if (cls != NULL) {
+                for (e = j; e < n && cls(s[e]); e++)
+                    ;
+            } else { /* whitespace, less its last when a non-space follows */
+                for (e = i; e < n && is_space(s[e]); e++)
+                    ;
+                if (e < n && e - i > 1)
+                    e--;
+            }
+        }
+        k += bpe_piece(s + i, e - i, out + k);
+        i = e;
+    }
+    return k;
+}
+
+static int bpe_encode(const char *text, int32_t *out)
+{
+    const unsigned char *s = (const unsigned char *)text;
+    int k = 0, start = 0, n = (int)strlen(text);
+    for (int i = 0; i <= n; i++)
+        if (i == n || is_digit(s[i])) { /* every digit is a piece of its own */
+            k += bpe_run(s + start, i - start, out + k);
+            if (i < n)
+                k += bpe_piece(s + i, 1, out + k);
+            start = i + 1;
+        }
+    return k;
+}
+
 /* ---- Main -------------------------------------------------------------- */
 
 static int load_weights(const char *path)
@@ -422,6 +550,22 @@ static int load_weights(const char *path)
 
 int gpgpu_main(int argc, char **argv)
 {
+    /* q=question anywhere: taken out before the positional arguments */
+    static char question[256];
+    static char *args[16];
+    int n_args = 0;
+    for (int i = 0; i < argc; i++) {
+        if (strncmp(argv[i], "q=", 2) == 0) {
+            strncpy(question, argv[i] + 2, sizeof question - 1);
+            for (char *c = question; *c; c++)
+                if (*c == '_')
+                    *c = ' ';
+        } else if (n_args < 16) {
+            args[n_args++] = argv[i];
+        }
+    }
+    argc = n_args, argv = args;
+
     int tokens = argc > 1 ? atoi(argv[1]) : 64;
     const char *path = argc > 2 ? argv[2] : "weights.bin";
     int trace_tokens = argc > 3 ? atoi(argv[3]) : 0;
@@ -479,25 +623,52 @@ int gpgpu_main(int argc, char **argv)
     if (tokens > S - 1)
         tokens = S - 1;
 
-    disp.model = D == 64 ? "stories260K" : D == 288 ? "stories15M" : D == 512 ? "stories42M" : D == 768 ? "stories110M" : "llama";
+    disp.model = D == 64 ? "stories260K" : D == 288 ? "stories15M" : D == 512 ? "stories42M" : D == 576 ? "SmolLM2-135M" : D == 768 ? "stories110M" : "llama";
     for (uint32_t i = 0; i < hdr[H_N_MATS]; i++) {
         matrix_t m = matrix((int)i);
         disp.weight_bytes += (uint32_t)(m.rows_pad * m.cols_pad);
     }
 
-    int tok = (int)hdr[H_BOS], prev = tok;
-    uint32_t t0 = gpgpu_time_ms();
+    /* The prompt: the chat template around the question, or the BOS token */
+    static int32_t prompt[512];
+    int np = 0;
+    if (question[0] && chat_init()) {
+        memcpy(prompt, chat_prefix, sizeof *prompt * (size_t)chat_n_prefix);
+        np = chat_n_prefix;
+        np += bpe_encode(question, prompt + np);
+        memcpy(prompt + np, chat_suffix, sizeof *prompt * (size_t)chat_n_suffix);
+        np += chat_n_suffix;
+        gpgpu_printf("You: %s\n[%d prompt tokens]\n", question, np);
+    } else {
+        if (question[0])
+            gpgpu_printf("[this model has no chat template: q= ignored]\n");
+        prompt[np++] = (int)hdr[H_BOS];
+    }
+    if (np + tokens > S)
+        tokens = S - np;
+
+    int tok = prompt[0], prev = tok;
+    uint32_t t0 = gpgpu_time_ms(), t_prompt = 0;
     int n = 0;
-    for (int pos = 0; pos < tokens; pos++) {
+    for (int pos = 0; pos < np - 1 + tokens; pos++) {
+        if (pos < np - 1) { /* a prompt token: only the KV cache matters */
+            step(prompt[pos], pos, 0);
+            continue;
+        }
+        if (pos == np - 1) {
+            tok = prompt[pos];
+            t_prompt = gpgpu_time_ms() - t0;
+            t0 = gpgpu_time_ms();
+            if (np > 1)
+                gpgpu_printf("[prompt in %u ms]\nSmolLM2: ", (unsigned)t_prompt);
+            if (question[0] && chat_byte)
+                story_text("You: "), story_text(question), story_text("\n\n");
+        }
         /* d: the display off or on */
         int key = gpgpu_key();
         if (key == 'd' || key == 'D') {
             display = !display;
             gpgpu_printf("\n[display %s]\n", display ? "on" : "off");
-        }
-        if (display && L > LLM_DISPLAY_MAX_LAYERS) { /* the layout has rows for 12 layers */
-            gpgpu_printf("\n[display: %d layers do not fit its %d rows; it stays off]\n", L, LLM_DISPLAY_MAX_LAYERS);
-            display = 0;
         }
         if (display && !display_ready) {
             disp.fb = gpgpu_framebuffer(0);
@@ -519,7 +690,7 @@ int gpgpu_main(int argc, char **argv)
             fclose(trace);
             trace = NULL;
         }
-        int next = step(tok, pos);
+        int next = step(tok, pos, 1);
         n++;
         if (next == (int)hdr[H_EOS] || next == (int)hdr[H_BOS])
             break;

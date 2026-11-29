@@ -110,10 +110,13 @@ def load(model_dir: str, seq: int):
     return cfg, w, tok, tk
 
 
-def chat(tk, question: str) -> list[int]:
-    text = (f"<|im_start|>system\n{SYSTEM}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n"
-            f"<|im_start|>assistant\n")
-    return tk.encode(text, add_special_tokens=False).ids
+CHAT_PREFIX = "<|im_start|>user\n"                   # no system message: 3 tokens instead of ~20
+CHAT_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n"
+
+
+def chat(tk, question: str, system: bool = False) -> list[int]:
+    head = f"<|im_start|>system\n{SYSTEM}<|im_end|>\n" if system else ""
+    return tk.encode(head + CHAT_PREFIX + question + CHAT_SUFFIX, add_special_tokens=False).ids
 
 
 def greedy(forward, prompt, n, seq, stop=(2,)):
@@ -131,8 +134,12 @@ def greedy(forward, prompt, n, seq, stop=(2,)):
 
 
 def cmd_export(a):
-    cfg, w, tok, _ = load(a.model, a.seq)
-    s = intmodel.export(cfg, w, tok, a.out)
+    import bpe
+    cfg, w, tok, tk = load(a.model, a.seq)
+    byte_id, merges = bpe.tables(a.model)
+    enc = lambda text: tk.encode(text, add_special_tokens=False).ids  # noqa: E731
+    chat = {"byte_id": byte_id, "merges": merges, "prefix": enc(CHAT_PREFIX), "suffix": enc(CHAT_SUFFIX)}
+    s = intmodel.export(cfg, w, tok, a.out, chat)
     print(f"{a.out}: {s['bytes']:,} bytes, dim {cfg.dim}, hidden {cfg.hidden}, {cfg.n_layers} layers, "
           f"{cfg.n_heads} heads ({cfg.n_kv_heads} kv), vocab {cfg.vocab}, seq {cfg.seq_len}, rope theta "
           f"{cfg.rope_theta:g}; max weight error {s['max_rel_weight_error']:.4f}")
@@ -140,7 +147,8 @@ def cmd_export(a):
 
 def cmd_compare(a):
     cfg, w, tok, tk = load(a.model, a.seq)
-    prompt = chat(tk, a.prompt)
+    prompt = chat(tk, a.prompt, a.system)
+    print(f"prompt: {len(prompt)} tokens")
     text = lambda ts: b"".join(tok.pieces[t] for t in ts).decode("utf-8", "replace")  # noqa: E731
     t0 = time.time()
     fm = llama2c.FloatModel(cfg, w)
@@ -176,6 +184,7 @@ def main():
     c.add_argument("-p", "--prompt", default="What is the capital of France?")
     c.add_argument("-n", type=int, default=40)
     c.add_argument("--seq", type=int, default=1024)
+    c.add_argument("--system", action="store_true", help="with the default system message")
     a = ap.parse_args()
     {"export": cmd_export, "compare": cmd_compare}[a.cmd](a)
 

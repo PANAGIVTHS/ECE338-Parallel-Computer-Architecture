@@ -34,7 +34,9 @@ I32 = (-(1 << 31), (1 << 31) - 1)
 # Header word indices
 H_MAGIC, H_VERSION, H_DIM, H_HIDDEN, H_HIDDEN_PAD, H_LAYERS, H_HEADS, H_KV_HEADS, H_VOCAB, H_SEQ, \
     H_HEAD_SIZE, H_KV_DIM, H_N_MATS, H_MAT_TABLE, H_RMS_TABLE, H_ROPE, H_EXP, H_SIG, H_TOK, H_TOK_BYTES, \
-    H_FILE_SIZE, H_ISQ, H_LOG2E, H_EPS, H_G_FRAC, H_ROPE_FRAC, H_BOS, H_EOS = range(28)
+    H_FILE_SIZE, H_ISQ, H_LOG2E, H_EPS, H_G_FRAC, H_ROPE_FRAC, H_BOS, H_EOS, H_CHAT, H_CHAT_BYTES = range(30)
+CHAT_MAGIC = 0x54414843  # "CHAT"
+
 MAT_WORDS = 8  # q_off, s_off, rows, rows_pad, cols, cols_pad, Ew, 0
 MATS_PER_LAYER = 7  # wq wk wv wo w1 w2 w3 (matrix 0 is the embedding / classifier)
 WQ, WK, WV, WO, W1, W2, W3 = range(7)
@@ -206,8 +208,11 @@ def untile_matrix(raw: bytes, rows: int, rows_pad: int, cols: int, cols_pad: int
     return a.transpose(0, 2, 1, 3).reshape(rows_pad, cols_pad)[:rows, :cols]
 
 
-def export(cfg, w, tok, path: str | Path) -> dict:
-    """Write weights.bin; returns quantization statistics."""
+def export(cfg, w, tok, path: str | Path, chat: dict | None = None) -> dict:
+    """Write weights.bin; returns quantization statistics. With chat (byte-level
+    BPE models), a chat section: magic, merges, prefix and suffix counts, the
+    byte -> token table (-1: no token), the merges (left, right, merged) in rank
+    order, then the template's tokens before and after the question."""
     D, H, L, V, S = cfg.dim, cfg.hidden, cfg.n_layers, cfg.vocab, cfg.seq_len
     HS, KV = cfg.head_size, cfg.kv_dim
     Hp = ceil_to(H, 32)
@@ -260,6 +265,15 @@ def export(cfg, w, tok, path: str | Path) -> dict:
         data += p
     offs.append(len(data))
     tok_off = put(np.array(offs, "<u4").tobytes() + bytes(data))
+    chat_off = chat_bytes = 0
+    if chat is not None:
+        words = [CHAT_MAGIC, len(chat["merges"]), len(chat["prefix"]), len(chat["suffix"])]
+        words += list(chat["byte_id"])
+        for m in chat["merges"]:
+            words += list(m)
+        words += list(chat["prefix"]) + list(chat["suffix"])
+        sec = np.array(words, "<i8").astype("<u4").tobytes()
+        chat_off, chat_bytes = put(sec), len(sec)
     while len(blob) % ALIGN:
         blob.append(0)
 
@@ -272,6 +286,7 @@ def export(cfg, w, tok, path: str | Path) -> dict:
     hdr[H_TOK], hdr[H_TOK_BYTES], hdr[H_FILE_SIZE] = tok_off, len(offs) * 4 + len(data), len(blob)
     hdr[H_ISQ], hdr[H_LOG2E], hdr[H_EPS] = round(65536 / math.sqrt(HS)), LOG2E_Q16, EPS_Q32
     hdr[H_G_FRAC], hdr[H_ROPE_FRAC], hdr[H_BOS], hdr[H_EOS] = G_FRAC, ROPE_FRAC, 1, 2
+    hdr[H_CHAT], hdr[H_CHAT_BYTES] = chat_off, chat_bytes
     blob[:HEADER_WORDS * 4] = struct.pack(f"<{HEADER_WORDS}I", *hdr)
     Path(path).write_bytes(bytes(blob))
     return {"bytes": len(blob), "matrices": len(mats), "max_rel_weight_error": max(err)}

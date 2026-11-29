@@ -146,7 +146,8 @@ static void display_setup(void)
     add_panel(P_STORY, PANEL_TEXT, 32, 112, 768, 592, 1);
     add_panel(P_NEXT, PANEL_TEXT, 832, 112, 416, 224, 1);
     add_panel(P_ATT_TITLE, PANEL_TEXT, 832, 336, 416, 32, 1);
-    int y = 368, att_h = 16 * (L + 1);
+    int att_rows = L < LLM_DISPLAY_MAX_LAYERS ? L : LLM_DISPLAY_MAX_LAYERS; /* evenly spaced layers */
+    int y = 368, att_h = 16 * (att_rows + 1);
     add_panel(P_ATT, PANEL_TEXT, 832, y, 416, att_h, 0);
     y += att_h + 16;
     add_panel(P_RATE, PANEL_TEXT, 832, y, 416, 32, 1);
@@ -176,7 +177,7 @@ static void display_setup(void)
     puts_at(P_TITLE, 0, 0, "LLAMA ON GPGPU", B_HEADER << 4 | C_WHITE);
     clear_panel(P_SUBTITLE, B_HEADER);
     char line[48];
-    snprintf(line, sizeof line, "%s  int8  Q16", disp.model);
+    snprintf(line, sizeof line, strlen(disp.model) > 12 ? "%s int8" : "%s  int8  Q16", disp.model);
     puts_at(P_SUBTITLE, 0, 0, line, B_HEADER << 4 | C_WHITE);
     puts_at(P_SUBTITLE, 0, 1, "GPGPU @ 40 MHz", B_HEADER << 4 | C_DIM);
     clear_panel(P_ATT_TITLE, B_PANEL);
@@ -186,6 +187,15 @@ static void display_setup(void)
 }
 
 /* ---- Per token --------------------------------------------------------- */
+
+static void story_text(const char *s) /* text that is not a generated token */
+{
+    for (; *s && disp.story_len < (int)sizeof disp.story; s++) {
+        disp.story[disp.story_len] = *s;
+        disp.story_tok[disp.story_len++] = (uint16_t)disp.tokens;
+    }
+    disp.tokens++;
+}
 
 static void story_add(int prev, int tok)
 {
@@ -287,18 +297,20 @@ static void layout_att(const int32_t *heat, int pos)
     puts_at(P_ATT, 2, 0, "layer x position", 0); /* heat palette: 0 dim, 1 white */
     snprintf(lab, sizeof lab, "%d", pos + 1);
     puts_at(P_ATT, 48, 0, lab, 0);
-    for (int l = 0; l < L; l++) {
+    int rows = L < LLM_DISPLAY_MAX_LAYERS ? L : LLM_DISPLAY_MAX_LAYERS;
+    for (int r = 0; r < rows; r++) {
+        int l = r * L / rows;
         const int32_t *h = heat + l * LLM_HEAT_BINS;
         int32_t mx = 1;
         for (int b = 0; b < LLM_HEAT_BINS; b++)
             mx = h[b] > mx ? h[b] : mx;
         snprintf(lab, sizeof lab, "L%d", l);
-        puts_at(P_ATT, 0, 1 + l, lab, 0);
+        puts_at(P_ATT, 0, 1 + r, lab, 0);
         for (int b = 0; b < LLM_HEAT_BINS; b++) {
             /* square root for contrast: shades 2..15 */
             float v = (float)h[b] / (float)mx;
             float s = v > 0 ? __builtin_sqrtf(v) : 0;
-            put(P_ATT, 4 + b, 1 + l, G_CELL, 2 + (int)(s * 13.0f + 0.5f));
+            put(P_ATT, 4 + b, 1 + r, G_CELL, 2 + (int)(s * 13.0f + 0.5f));
         }
     }
 }

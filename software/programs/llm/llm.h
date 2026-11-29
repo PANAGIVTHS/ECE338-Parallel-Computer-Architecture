@@ -42,8 +42,12 @@
 enum {
     H_MAGIC, H_VERSION, H_DIM, H_HIDDEN, H_HIDDEN_PAD, H_LAYERS, H_HEADS, H_KV_HEADS, H_VOCAB, H_SEQ,
     H_HEAD_SIZE, H_KV_DIM, H_N_MATS, H_MAT_TABLE, H_RMS_TABLE, H_ROPE, H_EXP, H_SIG, H_TOK, H_TOK_BYTES,
-    H_FILE_SIZE, H_ISQ, H_LOG2E, H_EPS, H_G_FRAC, H_ROPE_FRAC, H_BOS, H_EOS
+    H_FILE_SIZE, H_ISQ, H_LOG2E, H_EPS, H_G_FRAC, H_ROPE_FRAC, H_BOS, H_EOS, H_CHAT, H_CHAT_BYTES
 };
+/* Chat section (byte-level BPE models): magic, merges, prefix and suffix
+ * counts, byte -> token[256] (-1: none), merges (left, right, merged) in rank
+ * order, the template's tokens before and after the question. */
+#define LLM_CHAT_MAGIC 0x54414843u /* "CHAT" */
 #define LLM_HEADER_WORDS 64
 
 /* Matrix table: 8 words per matrix. Matrix 0 is the token embedding (and the
