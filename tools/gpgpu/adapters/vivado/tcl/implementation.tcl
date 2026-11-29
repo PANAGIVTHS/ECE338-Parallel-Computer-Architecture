@@ -8,6 +8,13 @@ open_project $PROJECT_FILE
 # Configuration-owned: applied on every run so disabling it also takes effect.
 set impl_run [get_runs impl_1]
 reset_run impl_1
+# Optional: an implementation strategy (e.g. Performance_ExplorePostRoutePhysOpt,
+# Congestion_SpreadLogic_high) from the environment, set before the
+# configuration-owned settings below so that those still apply.
+if {[info exists ::env(GPGPU_IMPL_STRATEGY)] && $::env(GPGPU_IMPL_STRATEGY) ne ""} {
+    set_property strategy $::env(GPGPU_IMPL_STRATEGY) $impl_run
+    puts "INFO: impl_1 strategy $::env(GPGPU_IMPL_STRATEGY)"
+}
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED $POST_ROUTE_PHYS_OPT $impl_run
 set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE $POST_ROUTE_PHYS_OPT_DIRECTIVE $impl_run
 # Without -to_step the run executes every enabled step before write_bitstream

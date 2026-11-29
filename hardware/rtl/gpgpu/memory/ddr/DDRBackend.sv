@@ -68,8 +68,9 @@ module DDRBackend
     ring_group_t cmd_group;
     ring_group_t group_address; // the held group, for the read hazard
     beat_t first_beat, last_beat;
-    logic rd_ring_free, wr_ring_free;
+    logic rd_ring_free, wr_ring_free, wr_slot_free;
     logic rd_hazard;
+    assign o_wr_slot_free = wr_slot_free;
 
     logic [NUM_REQ-1:0] pick;
     for (genvar i = 0; i < NUM_REQ; i++) begin: cand_expand
@@ -89,6 +90,7 @@ module DDRBackend
         .rd_ring_free (rd_ring_free),
         .wr_ring_free (wr_ring_free),
         .rd_hazard    (rd_hazard),
+        .wr_slot_free (wr_slot_free),
         .accept       (selected),
         .push_rd      (push_rd),
         .push_wr      (push_wr),
@@ -135,7 +137,7 @@ module DDRBackend
         .aw_cmd       (aw_cmd),
         // Group formation
         .free         (wr_ring_free),
-        .slot_free    (o_wr_slot_free),
+        .slot_free    (wr_slot_free),
         .wr_alloc     (wr_alloc),
         .push_wr      (push_wr),
         .group_address(group_address),
@@ -247,10 +249,14 @@ module DDRBackend
     // so the requesters never see the interconnect's R channel directly
     beat_rdata_t r_beat;
     axi_resp_t r_beat_resp;
+    (* max_fanout = 8 *) beat_rdata_t rd_beat_q;
+    (* max_fanout = 8 *) axi_resp_t rd_resp_q;
     always_ff @(posedge clk) begin
-        o_rd_beat <= r_beat;
-        o_rd_resp <= r_beat_resp;
+        rd_beat_q <= r_beat;
+        rd_resp_q <= r_beat_resp;
     end
+    assign o_rd_beat = rd_beat_q;
+    assign o_rd_resp = rd_resp_q;
 
     AXI4Master axi4Master (
         .clk        (clk),

@@ -73,9 +73,20 @@ module MemorySubsystem
     axi_resp_t   ddr_rd_resp;
     ring_index_t ddr_alloc;
     logic bram_busy, ddr_busy;
-    logic [NUM_REQ-1:0] st_admit, ld_admit;
-    assign o_perf_wr_lane_stores = $bits(o_perf_wr_lane_stores)'($countones(st_admit));
-    assign o_perf_rd_lane_loads = $bits(o_perf_rd_lane_loads)'($countones(ld_admit));
+    logic [NUM_REQ-1:0] st_admit, ld_admit, st_admit_q, ld_admit_q;
+    // Counted a cycle late, from registers: the admits come from the
+    // backends' arbitration, and their count is a deep adder tree
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            st_admit_q <= '0;
+            ld_admit_q <= '0;
+        end else begin
+            st_admit_q <= st_admit;
+            ld_admit_q <= ld_admit;
+        end
+    end
+    assign o_perf_wr_lane_stores = $bits(o_perf_wr_lane_stores)'($countones(st_admit_q));
+    assign o_perf_rd_lane_loads = $bits(o_perf_rd_lane_loads)'($countones(ld_admit_q));
 
     for (genvar i = 0; i < NUM_REQ; i++) begin : gen_reqs
         assign req[i] = memory_if[i].req;

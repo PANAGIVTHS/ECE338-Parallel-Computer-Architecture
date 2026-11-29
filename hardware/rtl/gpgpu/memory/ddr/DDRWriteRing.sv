@@ -20,7 +20,7 @@ module DDRWriteRing
 
     // For accepting groups
     output logic free, // A slot is free, and the AW register will be when the beats arrive
-    output logic slot_free, // A slot is free (the AW register aside)
+    output logic slot_free, // A slot is free (registers only)
     output ring_index_t wr_alloc, // Next free slot
     
     // Formed group: pushed into a slot, then its beats in the next cycle
