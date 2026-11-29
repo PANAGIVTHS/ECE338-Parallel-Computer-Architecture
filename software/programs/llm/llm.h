@@ -22,17 +22,19 @@
  * variables, so loading the module does not clear 200 MB of .bss, and the
  * weights can be put in DDR before the program starts. The program's own
  * variables (GMEM from GMEM_BASE) must end below LLM_WEIGHTS. */
-#define LLM_WEIGHTS  0x08000000u /* up to 128 MiB */
-#define LLM_KV_CACHE 0x10000000u /* k[layer][pos][kv_dim], then v */
+#define LLM_WEIGHTS  0x08000000u /* up to 160 MiB (SmolLM2-135M: 138 MB) */
+#define LLM_KV_CACHE 0x12000000u /* k[layer][pos][kv_dim], then v */
 #define LLM_KV_END   0x1C000000u
 
-/* Largest model the activation buffers hold (stories110M). */
+/* Largest model the activation buffers hold: stories110M's dim and hidden,
+ * SmolLM2-135M's vocab and layers. */
 #define LLM_MAX_DIM    768
 #define LLM_MAX_HIDDEN 2048
-#define LLM_MAX_VOCAB  32000
+#define LLM_MAX_VOCAB  49152
 #define LLM_MAX_HEADS  12
 #define LLM_MAX_SEQ    1024
-#define LLM_MAX_LAYERS 12
+#define LLM_MAX_LAYERS 30
+#define LLM_DISPLAY_MAX_LAYERS 12 /* rows the display's attention panel has */
 
 /* weights.bin header: 64 words (tools/intmodel.py, H_*) */
 #define LLM_MAGIC   0x514D4C4Cu /* "LLMQ" */

@@ -443,6 +443,7 @@ int gpgpu_main(int argc, char **argv)
     NH = (int)hdr[H_HEADS], NKV = (int)hdr[H_KV_HEADS], V = (int)hdr[H_VOCAB], S = (int)hdr[H_SEQ];
     HS = (int)hdr[H_HEAD_SIZE], KV = (int)hdr[H_KV_DIM];
     if (D > LLM_MAX_DIM || HP > LLM_MAX_HIDDEN || V > LLM_MAX_VOCAB || NH > LLM_MAX_HEADS || S > LLM_MAX_SEQ ||
+        L > LLM_MAX_LAYERS ||
         (uint64_t)LLM_KV_CACHE + 8ull * L * S * KV > LLM_KV_END) {
         gpgpu_printf("the model is larger than the program's buffers\n");
         return 1;
@@ -493,6 +494,10 @@ int gpgpu_main(int argc, char **argv)
         if (key == 'd' || key == 'D') {
             display = !display;
             gpgpu_printf("\n[display %s]\n", display ? "on" : "off");
+        }
+        if (display && L > LLM_DISPLAY_MAX_LAYERS) { /* the layout has rows for 12 layers */
+            gpgpu_printf("\n[display: %d layers do not fit its %d rows; it stays off]\n", L, LLM_DISPLAY_MAX_LAYERS);
+            display = 0;
         }
         if (display && !display_ready) {
             disp.fb = gpgpu_framebuffer(0);
