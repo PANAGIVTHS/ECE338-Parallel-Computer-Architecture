@@ -519,9 +519,9 @@ int gpgpu_main(int argc, char **argv)
         if (next == (int)hdr[H_EOS] || next == (int)hdr[H_BOS])
             break;
         print_token(tok, next);
+        story_add(tok, next); /* always, so the story is whole when the display comes back */
         if (disp.on) {
             uint64_t t = now_us();
-            story_add(tok, next);
             disp.t_hist[disp.frames++ % 8] = t;
             layout_story();
             layout_next(disp_top);
