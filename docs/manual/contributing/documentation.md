@@ -33,6 +33,17 @@ Zensical writes the site and its cache next to its configuration file. So
 each edit within half a second. Run Zensical through `./gpgpu docs`, not by
 itself in `docs/`, or the site ends up in `docs/site/`.
 
+## Publishing
+
+The manual is published at <https://riscv-gpgpu.github.io/GPGPU/> by the
+`.github/workflows/docs.yml` workflow. Each push to `main` builds it with
+`./gpgpu docs site:build` and deploys it to GitHub Pages. A pull request that
+changes the manual is built with the same checks, but not deployed.
+
+`site_url` in `docs/zensical.toml` must match the published address. Locally
+the site is served under its path too: `http://127.0.0.1:8000/` redirects to
+`http://127.0.0.1:8000/GPGPU/`.
+
 ## Add a page
 
 1. Create the Markdown file in its chapter's folder, with one `#` title.

@@ -139,8 +139,12 @@ class _Targets(HTMLParser):
         self.found += [value for name, value in attrs if name in ("href", "src") and value]
 
 
-def broken_targets(site: Path) -> list[str]:
-    """Local links, images, styles and scripts of the built pages that lead to no file."""
+def broken_targets(site: Path, base: str = "/") -> list[str]:
+    """Local links, images, styles and scripts of the built pages that lead to no file.
+
+    `base` is the path of site_url, where the site is served: absolute targets start with it.
+    """
+    base = f"/{base.strip('/')}/".replace("//", "/")
     problems = []
     for page in sorted(site.rglob("*.html")):
         parser = _Targets()
@@ -150,8 +154,11 @@ def broken_targets(site: Path) -> list[str]:
             if parts.scheme or parts.netloc or not parts.path:
                 continue
             path = unquote(parts.path)
-            file = site / path.lstrip("/") if path.startswith("/") else page.parent / path
-            if not (file / "index.html" if file.is_dir() else file).is_file():
+            if path.startswith("/") and not f"{path}/".startswith(base):
+                file = None  # outside the site
+            else:
+                file = site / path.removeprefix(base[:-1]).lstrip("/") if path.startswith("/") else page.parent / path
+            if file is None or not (file / "index.html" if file.is_dir() else file).is_file():
                 problems.append(f"{page.relative_to(site).as_posix()}: {target} leads to no file")
     return problems
 
@@ -163,7 +170,7 @@ def _report(problems: list[str]) -> None:
 
 
 def _build(command: list[str], sources: Path, stage: Path, names: Sequence[str], docs: Path, nav: Any,
-           site: Path) -> None:
+           site: Path, base: str) -> None:
     _report(navigation_problems(docs, nav))
     mirror(sources, stage, names)
     if site.exists():
@@ -173,7 +180,7 @@ def _build(command: list[str], sources: Path, stage: Path, names: Sequence[str],
     print(output.partition("Traceback (most recent call last)")[0].rstrip())
     if result.returncode:
         raise RuntimeError("Zensical rejected the manual, see above")
-    _report(broken_targets(site))
+    _report(broken_targets(site, base))
     print(f"Built the manual in {site}")
 
 
@@ -262,6 +269,7 @@ class ZensicalManual:
         self._sources, self._stage = self._file.parent, config.build_root / "docs"
         self._docs, self._site = self._sources / docs_dir, self._stage / site_dir
         self._nav = site.get("nav")
+        self._base = urlsplit(site.get("site_url") or "/").path or "/"
         self._host, self._port = settings.host, settings.port
         self._state = self._stage / _STATE
 
@@ -275,7 +283,8 @@ class ZensicalManual:
         command = self._command("build", "--strict", "--clean")
         sources = [self._file, *sorted(path for name in self._names[1:] for path in (self._sources / name).rglob("*")
                                        if path.is_file())]
-        return Step(partial(_build, command, self._sources, self._stage, self._names, self._docs, self._nav, self._site),
+        return Step(partial(_build, command, self._sources, self._stage, self._names, self._docs, self._nav, self._site,
+                            self._base),
                     inputs=(*sources, Path(__file__)), outputs=(self._site / "index.html",),
                     fingerprint={"zensical": version("zensical")})
 

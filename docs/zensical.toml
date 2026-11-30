@@ -4,10 +4,13 @@
 # The gpgpu command copies this file and `docs_dir` to <paths.build.root>/docs/
 # and builds there, so the site and Zensical's cache are generated under build/.
 # `docs_dir` and `site_dir` are relative to this file.
-# No site_url or repo_url: the manual is not published yet.
+# Published to GitHub Pages from main by .github/workflows/docs.yml.
 [project]
 site_name = "ECE338 GPGPU"
 site_description = "User manual of the ECE338 GPGPU"
+site_url = "https://riscv-gpgpu.github.io/GPGPU/"
+repo_url = "https://github.com/RISCV-GPGPU/GPGPU"
+repo_name = "RISCV-GPGPU/GPGPU"
 docs_dir = "manual"
 site_dir = "site"
 

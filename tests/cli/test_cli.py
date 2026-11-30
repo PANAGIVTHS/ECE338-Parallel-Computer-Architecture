@@ -375,6 +375,15 @@ def test_the_manual_reports_local_targets_that_lead_nowhere(tmp_path):
     assert broken_targets(tmp_path) == ["guide/index.html: ../lost/ leads to no file", "index.html: lost.png leads to no file"]
 
 
+def test_the_manual_resolves_absolute_targets_under_the_site_url(tmp_path):
+    (tmp_path / "guide").mkdir()
+    (tmp_path / "guide/index.html").write_text('<a href="/GPGPU/">ok</a><a href="/GPGPU">ok</a><a href="/GPGPU/guide/">ok</a>'
+                                               '<a href="/guide/">x</a><a href="/GPGPUx/">x</a>')
+    (tmp_path / "index.html").write_text("")
+    assert broken_targets(tmp_path, "/GPGPU/") == ["guide/index.html: /guide/ leads to no file",
+                                                   "guide/index.html: /GPGPUx/ leads to no file"]
+
+
 def test_the_manual_is_served_without_waiting_for_the_server(tmp_path, capsys):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
