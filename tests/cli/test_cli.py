@@ -14,7 +14,7 @@ import pytest
 from gpgpu.adapters.config import Config
 from gpgpu.adapters.doit_engine import DoitEngine, _StateCheck
 from gpgpu.adapters.host_headers import _write_platform
-from gpgpu.adapters.manual import ZensicalManual, _serve, _stop, broken_targets, navigation_problems
+from gpgpu.adapters.manual import ZensicalManual, _serve, _stop, broken_targets, mirror, navigation_problems
 from gpgpu.adapters.tools import Machine, check_version, version_current
 from gpgpu.adapters.verilator import _open_waveform, _run_bench
 from gpgpu.adapters.vivado.flow import timing_summary
@@ -336,6 +336,34 @@ def test_the_manual_reports_pages_and_navigation_that_disagree(tmp_path):
         "guide/lost.md: not in the navigation",
         "guide/missing.md: in the navigation, but there is no such page",
         "guide/a.md: in the navigation more than once"]
+
+
+def test_the_manual_is_copied_to_the_build_folder_and_kept_in_step(tmp_path):
+    sources, stage = tmp_path / "docs", tmp_path / "build/docs"
+    (sources / "manual/guide").mkdir(parents=True)
+    (sources / "zensical.toml").write_text("[project]\n")
+    (sources / "manual/index.md").write_text("# Home\n")
+    (sources / "manual/guide/a.md").write_text("# A\n")
+    (sources / "notes.md").write_text("not named, not copied\n")
+    assert mirror(sources, stage, ["zensical.toml", "manual"])
+    assert sorted(path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file()) == [
+        "manual/guide/a.md", "manual/index.md", "zensical.toml"]
+    assert not mirror(sources, stage, ["zensical.toml", "manual"])  # nothing changed
+    (stage / "site").mkdir()
+    (stage / "site/index.html").write_text("built")
+    (sources / "manual/guide/a.md").unlink()
+    (sources / "manual/guide").rmdir()
+    (sources / "manual/index.md").write_text("# Home, edited\n")
+    assert mirror(sources, stage, ["zensical.toml", "manual"])
+    assert (stage / "manual/index.md").read_text() == "# Home, edited\n"
+    assert not (stage / "manual/guide").exists()
+    assert (stage / "site/index.html").read_text() == "built"  # not one of the names
+
+
+def test_the_manual_is_built_under_the_build_folder():
+    manual = ZensicalManual(Config(REPO_ROOT))
+    assert manual._site.is_relative_to(Config(REPO_ROOT).build_root)
+    assert manual._file == REPO_ROOT / "docs/zensical.toml"
 
 
 def test_the_manual_reports_local_targets_that_lead_nowhere(tmp_path):

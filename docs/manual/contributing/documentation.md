@@ -8,7 +8,7 @@ this site, and they must also read well on GitHub.
 ```bash
 ./gpgpu docs site:serve    # http://127.0.0.1:8000, rebuilt on every edit
 ./gpgpu docs site:stop     # stop serving it
-./gpgpu docs site:build    # the static site, in site/
+./gpgpu docs site:build    # the static site, in <paths.build.root>/docs/site/
 ```
 
 `site:serve` starts the server in the background and returns. The server keeps
@@ -24,13 +24,19 @@ another port:
 
 - a link to a page or a heading that does not exist;
 - an image or another local file that does not exist;
-- a page that `mkdocs.yml` does not list in `nav`, or lists twice;
+- a page that `docs/zensical.toml` does not list in `nav`, or lists twice;
 - a `nav` entry without a page.
+
+Zensical writes the site and its cache next to its configuration file. So
+`./gpgpu docs` copies `docs/zensical.toml` and `docs/manual/` to
+`<paths.build.root>/docs/` and runs Zensical there; while it serves, it copies
+each edit within half a second. Run Zensical through `./gpgpu docs`, not by
+itself in `docs/`, or the site ends up in `docs/site/`.
 
 ## Add a page
 
 1. Create the Markdown file in its chapter's folder, with one `#` title.
-2. Add it to `nav` in `mkdocs.yml`, at the place a reader should find it.
+2. Add it to `nav` in `docs/zensical.toml`, at the place a reader should find it.
 3. Run `./gpgpu docs site:build`.
 
 ## Where a document goes

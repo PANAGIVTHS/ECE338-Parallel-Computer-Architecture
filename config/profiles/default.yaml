@@ -219,10 +219,11 @@ paths:
     root: build
 
 # The user manual. `config` is the site's own configuration: its pages, navigation
-# and look. `gpgpu docs site:serve` serves it on host:port.
+# and look. It and the pages are copied to <paths.build.root>/docs/, where the site
+# is built. `gpgpu docs site:serve` serves it on host:port.
 docs:
   site:
-    config: mkdocs.yml
+    config: docs/zensical.toml
     host: 127.0.0.1
     port: 8000
 

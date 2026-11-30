@@ -1,7 +1,13 @@
-"""ManualSite on Zensical: the user manual, built to static HTML or served while it is written."""
+"""ManualSite on Zensical: the user manual, built to static HTML or served while it is written.
+
+Zensical writes the site and its cache inside the folder of its configuration file. So the
+configuration and the pages are copied from docs/ to <paths.build.root>/docs/, and Zensical
+runs on that copy: everything it generates stays under the build folder.
+"""
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -10,15 +16,15 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+import tomllib
+from collections.abc import Iterator, Sequence
 from functools import partial
 from html.parser import HTMLParser
 from importlib.metadata import version
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-import yaml
 from pydantic import Field
 
 from gpgpu.api import GpgpuError, Step
@@ -27,6 +33,8 @@ from .config import Config, Section
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _SERVER_SECONDS = 10  # for the server to answer, or to exit
+_MIRROR_SECONDS = 0.5  # how often the server's copy catches up with edits
+_STATE = "server"  # in the build folder of the manual, beside the copy: the server's lock and log
 
 
 class _Site(Section):
@@ -35,11 +43,69 @@ class _Site(Section):
     port: int = Field(ge=1, le=65535)
 
 
-class _Loader(yaml.SafeLoader):
-    """The site's YAML, without importing what its `!!python/name:` tags name."""
+def _copy(source: Path, target: Path) -> bool:
+    """Copy one file unless the target has its size and time already. Return whether it copied."""
+    status = source.stat()
+    try:
+        current = target.stat()
+        if current.st_size == status.st_size and current.st_mtime_ns == status.st_mtime_ns:
+            return False
+    except FileNotFoundError:
+        pass
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)  # with its time, so the next pass skips it
+    return True
 
 
-_Loader.add_multi_constructor("tag:yaml.org,2002:python/name:", lambda loader, suffix, node: suffix)
+def mirror(sources: Path, stage: Path, names: Sequence[str]) -> bool:
+    """Make each file or folder *name* of *stage* a copy of the one in *sources*, removing what
+    *sources* no longer has. Nothing else in *stage* is touched. Return whether anything changed."""
+    changed = False
+    for name in names:
+        source, target = sources / name, stage / name
+        if source.is_file():
+            changed |= _copy(source, target)
+            continue
+        wanted = {path.relative_to(source) for path in source.rglob("*") if path.is_file()}
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+        if target.is_dir():
+            for path in sorted(target.rglob("*"), reverse=True):  # files before their folders
+                relative = path.relative_to(target)
+                if path.is_dir() and not path.is_symlink():
+                    if not (source / relative).is_dir():
+                        shutil.rmtree(path)
+                        changed = True
+                elif relative not in wanted:
+                    path.unlink()
+                    changed = True
+        for relative in sorted(wanted):
+            changed |= _copy(source / relative, target / relative)
+    return changed
+
+
+def _mirror_and_serve(sources: Path, stage: Path, names: Sequence[str], command: Sequence[str]) -> int:
+    """The background server: keep the copy up to date while Zensical serves it."""
+    mirror(sources, stage, names)
+    server = subprocess.Popen(command, cwd=stage)
+    try:
+        while server.poll() is None:
+            mirror(sources, stage, names)
+            time.sleep(_MIRROR_SECONDS)
+    finally:
+        if server.poll() is None:
+            server.terminate()
+    return server.wait()
+
+
+def _relative(value: Any, key: str, file: Path) -> str:
+    """A setting of the site that must name a path inside the folder of its configuration."""
+    path = PurePosixPath(value) if isinstance(value, str) and value else None
+    if path is None or path.is_absolute() or ".." in path.parts or path == PurePosixPath("."):
+        raise GpgpuError(f"{key} in {file} must be a folder below {file.parent}, not {value!r}")
+    return path.as_posix()
 
 
 def _nav_pages(nav: Any) -> Iterator[str]:
@@ -96,11 +162,13 @@ def _report(problems: list[str]) -> None:
         raise RuntimeError(f"The manual has {len(problems)} problem(s), listed above")
 
 
-def _build(command: list[str], root: Path, docs: Path, nav: Any, site: Path) -> None:
+def _build(command: list[str], sources: Path, stage: Path, names: Sequence[str], docs: Path, nav: Any,
+           site: Path) -> None:
     _report(navigation_problems(docs, nav))
+    mirror(sources, stage, names)
     if site.exists():
         shutil.rmtree(site)  # pages that were renamed or removed
-    result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = subprocess.run(command, cwd=stage, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     output = _ANSI.sub("", result.stdout)
     print(output.partition("Traceback (most recent call last)")[0].rstrip())
     if result.returncode:
@@ -175,34 +243,52 @@ def _stop(state: Path) -> None:
 class ZensicalManual:
     def __init__(self, config: Config) -> None:
         settings = config.section("docs.site", _Site)
-        self._root = config.repo_root
-        self._file = self._root / settings.config
+        self._file = config.repo_root / settings.config
         if not self._file.is_file():
             raise GpgpuError(f"docs.site.config not found: {self._file}")
         try:
-            site = yaml.load(self._file.read_text(encoding="utf-8"), _Loader)
-        except yaml.YAMLError as error:
-            raise GpgpuError(f"Invalid YAML in {self._file}: {error}") from None
-        self._docs, self._site = self._root / site["docs_dir"], self._root / site["site_dir"]
-        self._nav = site["nav"]
+            site = tomllib.loads(self._file.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as error:
+            raise GpgpuError(f"Invalid TOML in {self._file}: {error}") from None
+        site = site.get("project", site)
+        docs_dir = _relative(site.get("docs_dir", "docs"), "docs_dir", self._file)
+        site_dir = _relative(site.get("site_dir", "site"), "site_dir", self._file)
+        custom_dir = (site.get("theme") or {}).get("custom_dir")
+        # What is copied to the build folder: the configuration, the pages, and the theme overrides
+        self._names = [self._file.name, docs_dir, *([_relative(custom_dir, "theme.custom_dir", self._file)] if custom_dir else [])]
+        taken = {*self._names, _STATE, f"{_STATE}.log", ".cache"}
+        if any(PurePosixPath(site_dir).is_relative_to(name) or PurePosixPath(name).is_relative_to(site_dir) for name in taken):
+            raise GpgpuError(f"site_dir in {self._file} overlaps {', '.join(sorted(taken))}")
+        self._sources, self._stage = self._file.parent, config.build_root / "docs"
+        self._docs, self._site = self._sources / docs_dir, self._stage / site_dir
+        self._nav = site.get("nav")
         self._host, self._port = settings.host, settings.port
-        self._state = config.build_root / "docs/server"
+        self._state = self._stage / _STATE
 
     def _command(self, *arguments: str) -> list[str]:
-        return [sys.executable, "-m", "zensical", *arguments, "--config-file", str(self._file)]
+        return [sys.executable, "-m", "zensical", *arguments, "--config-file", str(self._stage / self._file.name)]
 
     def problems(self) -> list[str]:
         return navigation_problems(self._docs, self._nav)
 
     def build(self) -> Step:
         command = self._command("build", "--strict", "--clean")
-        return Step(partial(_build, command, self._root, self._docs, self._nav, self._site),
-                    inputs=(self._file, *sorted(path for path in self._docs.rglob("*") if path.is_file()), Path(__file__)),
-                    outputs=(self._site / "index.html",), fingerprint={"zensical": version("zensical")})
+        sources = [self._file, *sorted(path for name in self._names[1:] for path in (self._sources / name).rglob("*")
+                                       if path.is_file())]
+        return Step(partial(_build, command, self._sources, self._stage, self._names, self._docs, self._nav, self._site),
+                    inputs=(*sources, Path(__file__)), outputs=(self._site / "index.html",),
+                    fingerprint={"zensical": version("zensical")})
 
     def serve(self) -> Step:
-        command = self._command("serve", "--dev-addr", f"{self._host}:{self._port}")
-        return Step(partial(_serve, command, self._root, self._state, self._host, self._port), always_run=True)
+        zensical = self._command("serve", "--dev-addr", f"{self._host}:{self._port}")
+        plan = {"sources": str(self._sources), "stage": str(self._stage), "names": self._names, "command": zensical}
+        command = [sys.executable, "-m", __name__, json.dumps(plan)]
+        return Step(partial(_serve, command, self._stage, self._state, self._host, self._port), always_run=True)
 
     def stop(self) -> Step:
         return Step(partial(_stop, self._state), always_run=True)
+
+
+if __name__ == "__main__":  # the background server that serve() starts
+    _plan = json.loads(sys.argv[1])
+    sys.exit(_mirror_and_serve(Path(_plan["sources"]), Path(_plan["stage"]), _plan["names"], _plan["command"]))
