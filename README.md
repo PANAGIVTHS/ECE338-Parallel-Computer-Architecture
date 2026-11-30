@@ -46,13 +46,6 @@ documentation.
 | `tools/gpgpu/` | The `./gpgpu` command, which builds, tests and runs all of it |
 | `docs/manual/` | The documentation, also readable here on GitHub |
 
-More for contributors:
-
-- [The gpgpu command](tools/gpgpu/README.md): how it is built, and how to add a task
-- [The programs](software/programs/README.md): how to write and build a kernel
-- [The block design](hardware/bd/README.md): why it is the way it is
-- [Writing documentation](docs/manual/contributing/documentation.md): how to see and build the documentation locally
-
 ## Team
 
 The project started in the course ECE338 Parallel Computer Architecture, at the
@@ -69,5 +62,4 @@ These folders come from others, and keep their own licenses:
 | Folder | From | License |
 | --- | --- | --- |
 | `hardware/rtl/rgb2dvi/` | [Digilent vivado-library](https://github.com/Digilent/vivado-library): the RGB to DVI encoder of the HDMI output | MIT (`License.txt`); the sources' headers say BSD 3-clause |
-| `hardware/rtl/tmds_v1_0/` | Digilent vivado-library: the TMDS interface definition | As `rgb2dvi` |
-| `hardware/rtl/smart_zynq_sl/` | hellofpga.com: the Vivado board files of the Smart Zynq SL | None stated |
+| `hardware/rtl/tmds_v1_0/` | [Digilent vivado-library](https://github.com/Digilent/vivado-library) | As `rgb2dvi` |
