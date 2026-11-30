@@ -1,0 +1,68 @@
+# The user manual, built by Zensical: `gpgpu docs site:build` and `site:serve`.
+# See manual/contributing/documentation.md.
+#
+# The gpgpu command copies this file and `docs_dir` to <paths.build.root>/docs/
+# and builds there, so the site and Zensical's cache are generated under build/.
+# `docs_dir` and `site_dir` are relative to this file.
+# Published to GitHub Pages from main by .github/workflows/docs.yml.
+[project]
+site_name = "ECE338 GPGPU"
+site_description = "User manual of the ECE338 GPGPU"
+site_url = "https://riscv-gpgpu.github.io/GPGPU/"
+repo_url = "https://github.com/RISCV-GPGPU/GPGPU"
+repo_name = "RISCV-GPGPU/GPGPU"
+docs_dir = "manual"
+site_dir = "site"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Guides" = [
+    { "Testing the RTL" = "guides/rtl-tests.md" },
+    { "Building the hardware" = "guides/vivado.md" },
+    { "Building the host" = "guides/vitis.md" },
+    { "The shared lab board" = "guides/fpga.md" },
+    { "The run monitor" = "guides/run-monitor.md" },
+  ] },
+  { "Contributing" = [
+    { "Writing documentation" = "contributing/documentation.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "search.highlight",
+  "toc.follow",
+]
+
+[project.theme.icon]
+logo = "material/chip"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "material/weather-night"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "material/weather-sunny"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.tables]
+[project.markdown_extensions.toc]
+permalink = true
+[project.markdown_extensions."pymdownx.highlight"]
+anchor_linenums = true
+[project.markdown_extensions."pymdownx.superfences"]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
