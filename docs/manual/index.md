@@ -1,8 +1,10 @@
-# ECE338 GPGPU
+# RISC-V GPGPU
 
 A small general-purpose GPU for FPGAs, written in SystemVerilog. You write a
 kernel in C, the RISC-V compiler builds it, and every lane of the GPU runs it at
 the same time on its own data.
+
+The project started in the course ECE338 Parallel Computer Architecture.
 
 > **Note:** This manual is being written. It has the build and test guides for
 > now; the other chapters follow.

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "gpgpu"
 version = "0.1.0"
-description = "Build, test and operate the ECE338 GPGPU"
+description = "Build, test and operate the RISC-V GPGPU"
 requires-python = ">=3.11"
 dependencies = [
   "doit>=0.37,<1",

@@ -6,8 +6,8 @@
 # `docs_dir` and `site_dir` are relative to this file.
 # Published to GitHub Pages from main by .github/workflows/docs.yml.
 [project]
-site_name = "ECE338 GPGPU"
-site_description = "User manual of the ECE338 GPGPU"
+site_name = "RISC-V GPGPU"
+site_description = "User manual of the RISC-V GPGPU"
 site_url = "https://riscv-gpgpu.github.io/GPGPU/"
 repo_url = "https://github.com/RISCV-GPGPU/GPGPU"
 repo_name = "RISCV-GPGPU/GPGPU"
