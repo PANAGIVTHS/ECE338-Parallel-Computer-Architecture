@@ -60,8 +60,6 @@ xsdb program.tcl
 `xsdb` is in `<install-dir>/2025.2/Vitis/bin/`. Run it again every time you
 power the board up or rebuild.
 
-> **Note:** A `./gpgpu` command that does this is planned.
-
 ## Check the result
 
 With the kernel at boot turned on, as in [Build](build.md#choose-the-kernel-that-runs-at-boot),
@@ -71,11 +69,10 @@ the serial port shows a line such as:
 AUTORUN: ripple, args 0x... 0x... 0x... 0x00000000; press a key to stop
 ```
 
-and the display shows red rings moving out of the centre, over green and blue
-patterns that scroll across it.
+and the display shows rings moving out of the centre, over a checkered pattern
+that scrolls across it:
 
-> **Note:** Photos of the display and a short video of the whole flow will be
-> added here.
+![The display with ripple running: coloured rings around the centre over a checkered pattern](images/ripple.webp)
 
 Press any key in the serial terminal to stop the kernel. The host program then
 prints how many times the kernel ran, and waits for commands: type `help` for

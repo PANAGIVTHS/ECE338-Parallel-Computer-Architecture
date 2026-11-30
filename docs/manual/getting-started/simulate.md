@@ -18,10 +18,6 @@ simulates the GPU in Verilator on all of them, in three suites:
 | `e2e` | The whole GPU, driven like the host drives it: AXI4-Lite and the interrupt |
 | `ddr` | Kernels that write to the framebuffers in DDR memory |
 
-It takes about two minutes on a 12-core PC; most of it is compiling the
-simulations. Verilator prints some warnings while it compiles: they are
-expected.
-
 **Check:** the command ends without an error, and every test of every suite
 prints a `[SUCCESS]` line, such as:
 

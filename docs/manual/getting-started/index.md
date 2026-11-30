@@ -1,9 +1,7 @@
 # Getting started
 
 These pages take you from a fresh clone to a kernel drawing on an HDMI display.
-They are written so that someone outside the team can rebuild the whole project
-alone. There are three stages, and each one ends with a check that tells you it
-worked:
+There are three stages, and each one ends with a check that tells you it worked:
 
 | Stage | You need | You get |
 | --- | --- | --- |
@@ -18,7 +16,7 @@ without Vivado or Vitis.
 ## What you need
 
 - **A PC with Linux.** Any distribution works: [Install the tools](install.md)
-  lists what to install. The team builds on Arch Linux.
+  lists what to install.
 - **About 30 GB of disk** for Vivado and Vitis, if you build the hardware.
 - **For the board:**
     - the Smart Zynq SL board (Zynq-7000 `xc7z020clg484-1`), which the design is

@@ -8,7 +8,7 @@ Vivado and Vitis.
 | Tool | Version | Used for |
 | --- | --- | --- |
 | Python | 3.11 or newer | The `./gpgpu` command |
-| Verilator | 5; the team uses 5.054 | Simulating the RTL |
+| Verilator | 5; 5.054 was used | Simulating the RTL |
 | GNU make, GCC and G++ | Any recent | Building the simulations and the native programs |
 | RISC-V GCC for bare metal (`*-elf-gcc`) | Any recent | Compiling the kernels for `rv32im` |
 | [uv](https://docs.astral.sh/uv/) | Optional | Installing the Python packages faster |
