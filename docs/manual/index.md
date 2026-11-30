@@ -5,6 +5,8 @@ kernel in C, the RISC-V compiler builds it, and every lane of the GPU runs it at
 the same time on its own data.
 
 The project started in the course ECE338 Parallel Computer Architecture.
+To build it yourself, from the simulation to a picture on HDMI, follow
+[Getting started](getting-started/index.md).
 
 > **Note:** This manual is being written. It has the build and test guides for
 > now; the other chapters follow.

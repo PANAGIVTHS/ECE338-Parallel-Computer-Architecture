@@ -16,6 +16,13 @@ site_dir = "site"
 
 nav = [
   { "Home" = "index.md" },
+  { "Getting started" = [
+    "getting-started/index.md",
+    { "Install the tools" = "getting-started/install.md" },
+    { "1. Simulate" = "getting-started/simulate.md" },
+    { "2. Build" = "getting-started/build.md" },
+    { "3. Run on the board" = "getting-started/board.md" },
+  ] },
   { "Guides" = [
     { "Testing the RTL" = "guides/rtl-tests.md" },
     { "Building the hardware" = "guides/vivado.md" },
