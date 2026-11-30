@@ -5,6 +5,10 @@ in C and built for RISC-V. All the lanes of the GPU run the same kernel in locks
 The design runs on a Zynq-7000 board, with a host program on its ARM processor and a
 display over HDMI.
 
+<img src="docs/manual/images/cube.gif" alt="A flat-shaded cube spinning in perspective over a dark gradient" width="100%">
+
+*The `cube` kernel, 32 lanes, 1280×720, one frame per run of the kernel.*
+
 ## Quick start
 
 You need Python 3.11 or newer, Verilator, GNU make, a C++ compiler and a bare-metal

@@ -4,6 +4,10 @@ A small general-purpose GPU for FPGAs, written in SystemVerilog. You write a
 kernel in C, the RISC-V compiler builds it, and every lane of the GPU runs it at
 the same time on its own data.
 
+<img src="images/cube.gif" alt="A flat-shaded cube spinning in perspective over a dark gradient" width="100%">
+
+*The `cube` kernel, 32 lanes, 1280×720, one frame per run of the kernel.*
+
 The project started in the course ECE338 Parallel Computer Architecture.
 To build it yourself, from the simulation to a picture on HDMI, follow
 [Getting started](getting-started/index.md).
@@ -32,15 +36,6 @@ flowchart LR
   regions of DDR are framebuffers.
 - The **display scanout** shows a framebuffer on HDMI, without the help of the
   GPU or the host.
-
-## What a kernel cannot do
-
-- **Lanes cannot take different branches.** Every lane follows lane 0, so a
-  branch must go the same way in all of them. The hardware does not check this.
-- **There is no division.** The compiler accepts `/` and `%` and may produce
-  division instructions, which give a wrong result without an error.
-
-> **Note:** Branch divergence is planned.
 
 ## Where things are
 
