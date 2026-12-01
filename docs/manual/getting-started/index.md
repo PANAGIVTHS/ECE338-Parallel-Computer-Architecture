@@ -5,7 +5,7 @@ There are three stages, and each one ends with a check that tells you it worked:
 
 | Stage | You need | You get |
 | --- | --- | --- |
-| [1. Simulate](simulate.md) | A Linux PC | The GPU passes its test suites in Verilator |
+| [1. Simulate](simulate.md) | A Linux PC | The GPU passes its test suites, and a program runs in its simulator |
 | [2. Build](build.md) | Vivado and Vitis 2025.2 | A bitstream and a host program |
 | [3. Run on the board](board.md) | A Zynq-7020 board and an HDMI display | A kernel animating the display |
 

@@ -587,7 +587,7 @@ module tb_GPGPU_ddr
         expect_ar_order("split load (blocked group)", 1, 1, 1'b1);
 
         // A posted write's error comes after its lanes went on: the kernel
-        // has already stored its marker to DMEM, and the fault has no lane
+        // has already stored its marker to shared memory, and the fault has no lane
         // and no PC. The write leaves memory unchanged.
         ddr_mem.clear();
         base = GMEM_BASE + 'h85000;
@@ -610,9 +610,9 @@ module tb_GPGPU_ddr
         join
         for (int lane = 0; lane < NUM_CORES; lane++) begin
             logic [31:0] marker;
-            read_dmem('h40 + lane, marker);
+            read_smem('h40 + lane, marker);
             if (marker !== 32'(lane + 'h55)) begin
-                $display("  [ERROR] SLVERR on a posted write: DMEM[%0d] = %h, the lane did not go on",
+                $display("  [ERROR] SLVERR on a posted write: SMEM[%0d] = %h, the lane did not go on",
                          'h40 + lane, marker);
                 errors = errors + 1;
             end

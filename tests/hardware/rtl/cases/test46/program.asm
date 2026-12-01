@@ -1,64 +1,90 @@
-# RV32M high-half multiplies: MULH (signed x signed), MULHSU (signed x
-# unsigned) and MULHU (unsigned x unsigned) on the corner values (-2^31, -1,
-# 2^31 - 1), on a different signed pair per lane, and through the pipeline:
-# a result used by the next instruction, a MULHU fed by a MULH, a MULH fed by
-# a load, a MULH result stored at once, a write to x0, and MUL around them.
-# Each lane stores every result in its own slot, for the benches that only
-# check memory.
-lui    x3, 0x1
-slli   x4, x31, 2
-add    x3, x3, x4        # x3: 0x1000 + lane * 4, one array every 128 bytes
+# Compiled from software/programs/memspaces/memspaces.c as of commit ae4c465, before the runtime
+# (test47 is the runtime's memspaces), with the GPGPU_ARGS interface (default profile: 32 lanes,
+# 128-byte stacks, GPGPU_ARGS at SMEM 0, .shared at 0x80, compiler data at GMEM_BASE).
+# Every memory space of linker.ld: GPGPU_ARGS (op = 0, SMEM cleared), out[] in .shared,
+# tmp[] on the stack, gain[] and a jump table in .rodata, call_count and bias[] in
+# .data, slots[] and last_op in .bss. ddr_seed.mem is the program's GMEM image.
 
-lui    x5, 0x80000       # -2^31 (2^31 unsigned)
-addi   x6, x0, -1        # -1 (2^32 - 1 unsigned)
-addi   x7, x5, -1        # 2^31 - 1
-
-mulh   x10, x5, x5       # 0x40000000
-mulhsu x11, x5, x5       # -2^31 * 2^31: 0xC0000000
-mulhu  x12, x5, x5       # 0x40000000
-mulh   x13, x6, x6       # 1: 0x00000000
-mulhsu x14, x6, x6       # -1 * (2^32 - 1): 0xFFFFFFFF
-mulhu  x15, x6, x6       # 0xFFFFFFFE
-mulh   x16, x7, x5       # (2^31 - 1) * -2^31: 0xC0000000
-mul    x17, x5, x6       # low half unchanged: 0x80000000
-
-lui    x8, 0x9E378
-addi   x8, x8, -0x64F    # 0x9E3779B1
-addi   x9, x31, 1
-mul    x8, x8, x9        # a: (lane + 1) * 0x9E3779B1, either sign
-slli   x9, x31, 27
-xor    x9, x9, x8
-mul    x9, x9, x8        # b: another word per lane, either sign
-mulh   x18, x8, x9
-mulhsu x19, x8, x9
-mulhu  x20, x8, x9
-mul    x21, x8, x9
-
-mulh   x22, x8, x9
-add    x22, x22, x31     # uses the MULH result in the next instruction
-mulh   x23, x8, x9
-mulhu  x23, x23, x9      # MULHU of a MULH result, back to back
-sw     x8, 0(x4)         # DMEM[lane] = a
-lw     x24, 0(x4)
-mulh   x24, x24, x9      # load-use into MULH
-mulhu  x0, x8, x9        # writes nothing
-mulhsu x25, x9, x8
-sw     x25, 1920(x3)     # a MULHSU result as store data at once
-
-sw     x10, 0(x3)
-sw     x11, 128(x3)
-sw     x12, 256(x3)
-sw     x13, 384(x3)
-sw     x14, 512(x3)
-sw     x15, 640(x3)
-sw     x16, 768(x3)
-sw     x17, 896(x3)
-sw     x18, 1024(x3)
-sw     x19, 1152(x3)
-sw     x20, 1280(x3)
-sw     x21, 1408(x3)
-sw     x22, 1536(x3)
-sw     x23, 1664(x3)
-sw     x24, 1792(x3)
-addi   x17, x0, 0
+addi	x5,x31,0
+slli	x6,x5,0x7
+lui	x2,0x4
+addi	x2,x2,0 # 4000 <__stack_top>
+sub	x2,x2,x6
+jal	x1,20 <kernel_main>
+addi	x17,x0,0
 ecall
+addi	x2,x2,-16
+addi	x14,x31,0
+lui	x15,0x0
+lw	x10,0(x15) # 0 <_start>
+addi	x16,x14,1
+sw	x14,0(x2)
+sw	x16,4(x2)
+addi	x15,x14,2
+sw	x15,8(x2)
+addi	x15,x14,3
+sw	x15,12(x2)
+lw	x13,0(x2)
+lw	x11,4(x2)
+lw	x12,8(x2)
+lw	x15,12(x2)
+add	x13,x13,x11
+add	x13,x13,x12
+addi	x12,x0,5
+add	x13,x13,x15
+bltu	x12,x10,144 <__shared_end+0x44>
+lui	x11,0x04800
+addi	x11,x11,0 # 04800000 <__gmem_data_start>
+slli	x12,x10,0x2
+add	x12,x12,x11
+lw	x12,0(x12)
+addi	x15,x14,0
+jalr	x0,0(x12)
+slli	x15,x14,0x4
+lui	x12,0x04800
+andi	x11,x14,7
+slli	x11,x11,0x2
+addi	x12,x12,24 # 04800018 <gain>
+add	x12,x12,x11
+andi	x17,x14,3
+lui	x11,0x04800
+slli	x17,x17,0x2
+addi	x11,x11,56 # 04800038 <bias>
+add	x11,x11,x17
+lw	x17,0(x12)
+lui	x12,0x04800
+lw	x11,0(x11)
+slli	x6,x14,0x2
+lui	x28,0x04800
+addi	x12,x12,76 # 0480004c <slots>
+add	x15,x15,x17
+add	x12,x12,x6
+lw	x17,72(x28) # 04800048 <call_count>
+lw	x29,0(x12)
+add	x15,x15,x11
+add	x15,x15,x17
+lui	x11,0x0
+add	x15,x15,x29
+addi	x11,x11,128 # 80 <out>
+add	x15,x15,x13
+add	x13,x11,x6
+sw	x16,0(x12)
+sw	x15,0(x13)
+bne	x14,x0,118 <__shared_end+0x18>
+addi	x17,x17,1
+lui	x15,0x04800
+sw	x17,72(x28)
+sw	x10,204(x15) # 048000cc <last_op>
+addi	x2,x2,16
+jalr	x0,0(x1)
+xori	x15,x14,85
+jal	x0,90 <out+0x10>
+slli	x15,x14,0x1
+add	x15,x15,x14
+jal	x0,90 <out+0x10>
+addi	x15,x14,77
+jal	x0,90 <out+0x10>
+sub	x15,x0,x14
+jal	x0,90 <out+0x10>
+addi	x15,x0,0
+jal	x0,90 <out+0x10>

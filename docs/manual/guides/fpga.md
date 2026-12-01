@@ -9,38 +9,31 @@ them with the values of your lab.
 
 > **Note:** These commands need the board agent that runs on the lab's board host.
 
-## Upload, load and execute a RISC-V program
+## Run a program
+
+A program (`software/programs/<program>/` with `<program>.c` and `host.c`,
+`docs/runtime-spec.md`) is an A9 executable that the monitor loads and runs:
 
 ```bash
-./gpgpu fpga programs:simple:upload
-./gpgpu fpga programs:simple:load-imem
-./gpgpu fpga programs:simple:run
-./gpgpu fpga programs:simple:all
+./gpgpu fpga programs:memspaces:run
+./gpgpu --set 'software.runtime.arguments=["8"]' fpga programs:memspaces:run
 ```
 
-For every discovered `<program>/<program>.c`, the dependency chain is:
+The task builds `<program>_a9.elf` (`software programs:<program>:host`),
+copies it to `hardware.fpga.upload.directory` and, on the board's machine,
+sends its loadable segments to the monitor with `load` (each with its CRC-32),
+then starts it with `run <program> <arguments>`. The program's console output
+is shown as it arrives; the task ends when the program returns to the monitor
+(`RUN_RETURN <status>`), with the program's status. A program that hangs the
+A9 never returns: the client gives up after 600 s, and the board needs
+`./gpgpu fpga deploy`. Programs load one after another without a reset.
 
-```text
-RISC-V assembly build + instruction-memory generation
-  → fpga:programs:<program>:upload
-  → fpga:programs:<program>:load-imem
-  → fpga:programs:<program>:run
-  → fpga:programs:<program>:all (aggregate)
-```
-
-Each task includes its predecessors. Compiler outputs remain incremental;
-upload, IMEM load and execution repeat on every invocation. Upload copies only
-`<build-root>/software/programs/<program>/<program>_instructions.mem` to
-`hardware.fpga.upload.directory/<program>_instructions.mem` via SCP. It does
-not transfer or program the board bitstream/host ELF.
-
-Runtime uses the existing baremetal UART monitor **on the board-connected VM**.
 The CLI streams the repository's shared `tools/board/xc7z020/uart.py` and a small
-driver to VM Python over SSH stdin; it does not install files/packages remotely,
-use minicom interactively, or invent an Agent runtime API. IMEM filenames use
-the SSH upload namespace (`/home/user/upload`), not the Agent namespace (`/app`).
+driver to the board machine's Python over SSH stdin; it does not install
+files or packages remotely. File names use the SSH upload namespace
+(`/home/user/upload`), not the Agent namespace (`/app`).
 
-Default runtime configuration:
+Default UART configuration:
 
 ```yaml
 hardware:
@@ -56,33 +49,33 @@ Override these in `config/local.yaml` or with global `--set` options. For exampl
 if the SSH user already has serial access:
 
 ```bash
-./gpgpu --set hardware.fpga.uart.sudo=false fpga programs:simple:all
+./gpgpu --set hardware.fpga.uart.sudo=false fpga programs:simple:run
 ```
 
-The VM interpreter must have `pyserial` installed. With `sudo: true`, commands
-use `sudo -n`; password prompts are never handled. Close minicom and coordinate
-UART ownership with the Agent or other serial clients first. The driver uses a
-nonblocking per-port advisory lock and pyserial exclusive opening, but unrelated
-clients that do not cooperate with those locks can still interfere.
+The board machine's interpreter must have `pyserial` installed. With
+`sudo: true`, commands use `sudo -n`; password prompts are never handled. Close
+minicom and coordinate UART ownership with the Agent or other serial clients
+first. The driver uses a nonblocking per-port advisory lock and pyserial
+exclusive opening, but unrelated clients that do not cooperate with those
+locks can still interfere.
 
-Before opening UART, the uploaded image must fit in IMEM, as nonempty words of
-exactly eight hexadecimal digits. The driver requires an idle device with a complete
-`idle/running/stopped/faulted` status, and reports a fault. Legacy
-`loading/dumping` host monitors are rejected before IMEM mutation; build and
-deploy matching PL and host ELF artifacts before using these tasks.
-IMEM is loaded at word offset zero using `loadimem_bin`, then read back and
-compared. The run stage rechecks IMEM under its own UART lock before sending
-`run`, preventing a different CLI session's loaded program from being launched
-silently. The host returns to idle automatically after completion; the driver
-checks status again. Failures stop
-the dependency chain and retain normal CLI stage logs.
+The board must run a bitstream and a monitor built from the same branch. A
+monitor without the loader answers `load` with an unknown command. These tasks
+do not reset the board, change mode, or depend on `fpga:program`/`fpga:deploy`.
 
-**Scope:** one generic kernel launch, retaining existing DMEM. There is no
-program-specific adapter initialization, GPGPU_ARGS/data loading, DMEM export,
-CSV generation or visualization. Programs such as nbody may require prepared
-DMEM/arguments to produce meaningful results. The board must already be in
-PROJECT mode with the compatible PL and host monitor running. These tasks do
-not reset the board, change mode, or depend on `fpga:program`/`fpga:deploy`.
+## A program in place of the monitor
+
+```bash
+./gpgpu --set 'software.runtime.arguments=["0"]' software programs:ripple:boot
+./gpgpu --set software.host.boot_program=ripple fpga deploy
+```
+
+With `software.host.boot_program` set, `fpga:upload` sends that program's
+`<program>_boot_a9.elf` under the monitor's remote name, so `fpga:program`
+starts it instead of the monitor. Its arguments are `software.runtime.arguments`
+at the time of the `:boot` build. It has no monitor to return to and stops when
+`gpgpu_main` returns; `./gpgpu fpga deploy` with `boot_program: null` puts the
+monitor back.
 
 ## Program only or upload and program
 
@@ -126,7 +119,7 @@ With the default configuration, the mapping is:
 | --- | --- |
 | `build/hardware/bitstream/design_1_wrapper.bit` | `gpgpu_platform.bit` |
 | `build/software/vitis/gpgpu_platform/export/gpgpu_platform/hw/sdt/ps7_init.tcl` | `ps7_init.tcl` |
-| `build/software/vitis/gpgpu_host/build/gpgpu_host.elf` | `gpgpu_host.elf` |
+| `build/software/vitis/gpgpu_host/build/gpgpu_host.elf` (the monitor), or `build/software/programs/<p>/<p>_boot_a9.elf` with `software.host.boot_program` | `gpgpu_host.elf` |
 
 The bitstream is renamed on upload. It comes from Vivado's published output.
 

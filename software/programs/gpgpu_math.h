@@ -2,12 +2,11 @@
 #define GPGPU_MATH_H
 
 /*
- * Branch-free integer helpers for kernels, shared with their x86 builds.
+ * Branch-free integer helpers for kernels, shared with their host programs.
  *
  * Lanes branch with lane 0, so per-pixel choices are masks (0 or ~0), not
- * branches. The GPU has no divider and returns the low product for every
- * M-extension instruction but MUL, so these use only add, sub, logic, shifts
- * and MUL.
+ * branches. The GPU has no divider, so these use only add, sub, logic, shifts
+ * and multiplies.
  */
 
 /* Every helper is inlined: a lane has a small stack, and a call spills to it. */

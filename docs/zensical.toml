@@ -24,6 +24,7 @@ nav = [
     { "2. Build" = "getting-started/build.md" },
     { "3. Run on the board" = "getting-started/board.md" },
   ] },
+  { "Writing kernels" = "kernels.md" },
   { "Guides" = [
     { "Testing the RTL" = "guides/rtl-tests.md" },
     { "Building the hardware" = "guides/vivado.md" },

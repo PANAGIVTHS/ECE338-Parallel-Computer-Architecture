@@ -29,11 +29,12 @@ flowchart LR
     ddr --> scan["Scanout"]
 ```
 
-- The **host program** runs on the ARM processor of the Zynq. It loads a kernel
-  and its arguments, starts it, and waits for the interrupt that ends it. You
-  control it over a serial port.
-- A **kernel** works on the block RAM inside the GPU, and on DDR memory. Two
-  regions of DDR are framebuffers.
+- A **program** has kernels, which the GPU runs, and a host program in C, which
+  runs on the ARM processor of the Zynq. The host program launches the kernels,
+  moves their data and prints over a serial port. The same program also runs
+  on a PC, with a simulator in place of the GPU.
+- A **kernel** works on DDR memory: global memory and two framebuffers. Inside
+  the GPU, block RAM holds the shared memory and the stack of every lane.
 - The **display scanout** shows a framebuffer on HDMI, without the help of the
   GPU or the host.
 
@@ -43,8 +44,9 @@ flowchart LR
 | --- | --- |
 | `hardware/rtl/gpgpu/` | The GPU, in SystemVerilog |
 | `hardware/bd/` | The Vivado block design around it |
-| `software/programs/` | Kernels, and the runtime they use |
-| `software/host/` | The host program and its driver |
+| `software/programs/` | Programs: kernels and their host programs |
+| `software/runtime/` | The runtime that programs use, and the simulator of the GPU |
+| `software/host/` | The board's monitor, which loads programs, and the GPU driver |
 | `tests/hardware/rtl/` | The RTL test benches and test cases |
 | `tools/gpgpu/` | The `./gpgpu` command, which builds, tests and runs all of it |
 | `config/` | The configuration of the command and of the hardware |

@@ -24,7 +24,7 @@ git clone https://github.com/RISCV-GPGPU/GPGPU.git
 cd GPGPU
 ./gpgpu doctor                        # check the tools on your machine
 ./gpgpu rtl all                       # simulate the GPU on its test suites
-./gpgpu software programs:cube:all    # build a kernel
+./gpgpu software programs:ripple:sim  # run a program on the GPU's simulator
 ```
 
 The first run installs the Python packages it needs in `.venv`. `./gpgpu --help`
@@ -40,8 +40,9 @@ documentation.
 | --- | --- |
 | `hardware/rtl/gpgpu/` | The GPU, in SystemVerilog |
 | `hardware/bd/` | The Vivado block design around it |
-| `software/programs/` | Kernels, and the runtime they use |
-| `software/host/` | The host program and its driver |
+| `software/programs/` | Programs: kernels and their host programs |
+| `software/runtime/` | The runtime that programs use, and the simulator of the GPU |
+| `software/host/` | The board's monitor, which loads programs, and the GPU driver |
 | `tests/hardware/rtl/` | The RTL test benches and test cases |
 | `tools/gpgpu/` | The `./gpgpu` command, which builds, tests and runs all of it |
 | `docs/manual/` | The documentation, also readable here on GitHub |
