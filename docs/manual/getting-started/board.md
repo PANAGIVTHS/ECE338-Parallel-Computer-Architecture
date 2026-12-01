@@ -1,7 +1,7 @@
 # Run on the board
 
-You load the bitstream and the host program over JTAG, then talk to the host
-program over the board's serial port.
+You load the bitstream and the program over JTAG, then talk to the program
+over the board's serial port.
 
 ## Connect the board
 
@@ -28,12 +28,12 @@ parity and 1 stop bit, with any terminal program. For example:
 picocom -b 115200 /dev/ttyUSB0      # quit with Ctrl-A Ctrl-X
 ```
 
-Open it before you load the host program, or you miss its first lines.
+Open it before you load the program, or you miss its first lines.
 
 ## Load the board
 
 Save this script as `program.tcl` in the repository folder. It resets the board,
-loads the bitstream, starts the processor and its DDR, and runs the host program:
+loads the bitstream, starts the processor and its DDR, and runs the program:
 
 ```tcl
 connect
@@ -46,7 +46,7 @@ source build/software/vitis/gpgpu_platform/export/gpgpu_platform/hw/sdt/ps7_init
 ps7_init
 ps7_post_config
 targets -set -nocase -filter {name =~ "*A9*#0"}
-dow build/software/vitis/gpgpu_host/build/gpgpu_host.elf
+dow build/software/programs/ripple/ripple_boot_a9.elf
 con
 disconnect
 ```
@@ -62,22 +62,20 @@ power the board up or rebuild.
 
 ## Check the result
 
-With the kernel at boot turned on, as in [Build](build.md#choose-the-kernel-that-runs-at-boot),
-the serial port shows a line such as:
-
-```text
-AUTORUN: ripple, args 0x... 0x... 0x... 0x00000000; press a key to stop
-```
-
-and the display shows rings moving out of the centre, over a checkered pattern
-that scrolls across it:
+The display shows rings moving out of the centre, over a checkered pattern that
+scrolls across it:
 
 ![The display with ripple running: coloured rings around the centre over a checkered pattern](images/ripple.webp)
 
-Press any key in the serial terminal to stop the kernel. The host program then
-prints how many times the kernel ran, and waits for commands: type `help` for
-the list. For example, `bench 100` runs the kernel 100 times and reports the
-frame rate.
+Press any key in the serial terminal to stop it. The program then prints the
+frame rate in a line such as this one, and stops:
+
+```text
+ripple: 1843 frames in 88723 ms, 20.77 frames/s
+GPGPU_EXIT 0
+```
+
+To run it again, load the board again.
 
 ## Without building
 

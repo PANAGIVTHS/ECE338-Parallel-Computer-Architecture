@@ -7,8 +7,8 @@ Xilinx. If your installation is not on `PATH`, set `tools.verilator.command`,
 
 | Suite | What it drives | What it checks |
 | --- | --- | --- |
-| `smx` | The GPU directly | Registers of every lane, DMEM, DDR |
-| `e2e` | The AXI4-Lite top, like the host on the FPGA | The register map, errors, the interrupt, DMEM, DDR |
+| `smx` | The GPU directly | Registers of every lane, shared memory, DDR |
+| `e2e` | The AXI4-Lite top, like the host on the FPGA | The register map, errors, the interrupt, shared memory, DDR |
 | `ddr` | The same top, with the DDR backend always on | DDR loads and stores, bursts, AXI errors |
 | `random` | Random programs on the `smx` bench | The same as `smx` |
 
@@ -68,11 +68,11 @@ consecutive: the benches stop at the first missing one.
 | File | Written by | What it is |
 | --- | --- | --- |
 | `program.asm` | You | The program, in assembly |
-| `dmem_seed.mem` | You, optional | Initial DMEM: hex words. `@<word index>` moves on |
+| `smem_seed.mem` | You, optional | Initial shared memory: hex words. `@<word index>` moves on |
 | `ddr_seed.mem` | You, optional | Initial DDR: `<byte address> <word>` pairs, in hex |
 | `program.mem` | `rtl generate` | The machine code |
 | `regfile_c<lane>.mem` | `rtl generate` | Expected registers of one lane |
-| `data.mem` | `rtl generate` | Expected DMEM |
+| `data.mem` | `rtl generate` | Expected shared memory |
 | `ddr.mem` | `rtl generate` | Expected DDR words and write bursts, if the case uses DDR |
 | `perf.mem` | `rtl generate` | Expected counts for the performance counters |
 
@@ -87,11 +87,15 @@ a time, and gives the expected results. It follows the rules of the hardware:
 
 - The lanes run in lockstep, and branch with lane 0.
 - Accesses decode as in `MemorySubsystemPkg::decode_access`.
-- Stores of one instruction to the same DMEM byte take effect in lane order.
+- Stores of one instruction to the same shared-memory byte take effect in lane order.
 - A DDR store or load makes one AXI burst per group of addresses.
 
 It reports what has no defined result: a branch that the lanes disagree on, and lanes
 that store different values to one DDR word in one instruction.
+
+The simulator that runs programs on a PC follows the same rules.
+`./gpgpu software runtime:check` runs every case on it and compares its results
+with the model's.
 
 Every constant of the model comes from the RTL packages. `rtl constants` reads them
 with pyslang and writes `<paths.build.root>/tests/rtl/rtl_constants.txt`.
@@ -102,8 +106,8 @@ with pyslang and writes `<paths.build.root>/tests/rtl/rtl_constants.txt`.
 
 The bench touches the GPU only through AXI4-Lite and the interrupt pin, as the host
 does. It first checks the register map, the error responses and the fault reports.
-Then, for each case, it clears DMEM, loads and verifies IMEM, enables the interrupt,
-starts the kernel, waits for the interrupt, and compares all of DMEM with the expected
+Then, for each case, it clears shared memory, loads and verifies IMEM, enables the interrupt,
+starts the kernel, waits for the interrupt, and compares all of shared memory with the expected
 file. For a case with DDR it also compares the contents of DDR and the number of
 bursts. The host cannot see the registers of the lanes, so only `smx` checks them.
 

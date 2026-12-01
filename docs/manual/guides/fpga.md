@@ -12,7 +12,7 @@ them with the values of your lab.
 ## Run a program
 
 A program (`software/programs/<program>/` with `<program>.c` and `host.c`,
-docs/runtime-spec.md) is an A9 executable that the monitor loads and runs:
+`docs/runtime-spec.md`) is an A9 executable that the monitor loads and runs:
 
 ```bash
 ./gpgpu fpga programs:memspaces:run
