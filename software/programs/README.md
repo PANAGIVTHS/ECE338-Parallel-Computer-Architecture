@@ -150,5 +150,5 @@ The source directory is not used for generated artifacts. To select an external 
 The build root must not overlap the repository root or any source/config/tool
 directory; unsafe values are rejected before task dispatch.
 
-See [FPGA CLI flow](../../docs/fpga-cli.md) for the board machine's serial
-configuration, permissions and UART ownership.
+See [the shared lab board](../../docs/manual/guides/fpga.md) for the board
+machine's serial configuration, permissions and UART ownership.

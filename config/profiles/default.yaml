@@ -246,6 +246,15 @@ paths:
   build:
     root: build
 
+# The user manual. `config` is the site's own configuration: its pages, navigation
+# and look. It and the pages are copied to <paths.build.root>/docs/, where the site
+# is built. `gpgpu docs site:serve` serves it on host:port.
+docs:
+  site:
+    config: docs/zensical.toml
+    host: 127.0.0.1
+    port: 8000
+
 # Commands are names or paths. Machine-specific paths belong in config/local.yaml.
 tools:
   git:

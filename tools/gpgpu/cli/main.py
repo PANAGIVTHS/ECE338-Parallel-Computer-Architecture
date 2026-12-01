@@ -18,7 +18,7 @@ from gpgpu.bootstrap import load_registry, open_workspace
 from .completion import SCRIPTS
 
 typer.completion.completion_init()
-app = typer.Typer(name="gpgpu", help="Build, test and operate the ECE338 GPGPU.", no_args_is_help=True,
+app = typer.Typer(name="gpgpu", help="Build, test and operate the RISC-V GPGPU.", no_args_is_help=True,
                   add_completion=False, pretty_exceptions_enable=False)
 project_app = typer.Typer(help="Keep a GUI-editable design and its committed files in sync.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect the resolved configuration.", no_args_is_help=True)

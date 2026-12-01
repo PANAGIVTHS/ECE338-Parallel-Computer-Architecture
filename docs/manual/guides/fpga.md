@@ -1,7 +1,13 @@
-# FPGA CLI flow
+# The shared lab board
 
-The `fpga:*` namespace contains board-operation tasks, separate from the Vivado
-and Vitis build stages.
+`./gpgpu fpga` operates a board that is connected to another machine, the lab's
+board host, over SSH. It builds no hardware: see [Building the hardware](vivado.md)
+and [Building the host](vitis.md).
+
+The examples use `user@board-host`, `/home/user/upload` and `<device-id>`. Replace
+them with the values of your lab.
+
+> **Note:** These commands need the board agent that runs on the lab's board host.
 
 ## Run a program
 
@@ -25,7 +31,7 @@ A9 never returns: the client gives up after 600 s, and the board needs
 The CLI streams the repository's shared `tools/board/xc7z020/uart.py` and a small
 driver to the board machine's Python over SSH stdin; it does not install
 files or packages remotely. File names use the SSH upload namespace
-(`/home/njason/upload`), not the Agent namespace (`/app`).
+(`/home/user/upload`), not the Agent namespace (`/app`).
 
 Default UART configuration:
 
@@ -111,15 +117,11 @@ With the default configuration, the mapping is:
 
 | Local path, relative to the repository | Remote filename |
 | --- | --- |
-| `build/hardware/bitstream/gpgpu_block_design_wrapper.bit` | `gpgpu_platform.bit` |
+| `build/hardware/bitstream/design_1_wrapper.bit` | `gpgpu_platform.bit` |
 | `build/software/vitis/gpgpu_platform/export/gpgpu_platform/hw/sdt/ps7_init.tcl` | `ps7_init.tcl` |
 | `build/software/vitis/gpgpu_host/build/gpgpu_host.elf` (the monitor), or `build/software/programs/<p>/<p>_boot_a9.elf` with `software.host.boot_program` | `gpgpu_host.elf` |
 
-The default destination is `njason@192.168.1.13:/home/njason/upload/`. Renaming
-the bitstream on upload keeps the existing manual programming workflow's
-`gpgpu_platform.bit` filename. The bitstream comes from Vivado's published
-output; do not use the obsolete Vitis platform export path
-`export/gpgpu_platform/hw/sdt/gpgpu_platform.bit`.
+The bitstream is renamed on upload. It comes from Vivado's published output.
 
 ## Remote reset, mode, and programming
 
@@ -131,7 +133,7 @@ output; do not use the obsolete Vitis platform export path
 ```
 
 Every invocation runs again. SSH to `hardware.fpga.upload.destination`
-(default `njason@192.168.1.13`) opens the board-connected shell environment.
+opens the board-connected shell environment.
 The CLI runs its existing shell shortcuts through `bash -ic`, loading
 `~/.bashrc` even when it has an interactive-only guard. The CLI does not call
 curl, Docker, or a Unix socket directly. `fpga:program` does not build or
@@ -177,9 +179,9 @@ error. Upload remains available independently: run `fpga:upload` before
 `fpga:program`, or use `fpga:deploy` to combine both. No build or upload is
 triggered by preflight/program alone.
 
-For the verified board deployment, `/home/njason/upload` in the SSH environment
+In the lab, `/home/user/upload` in the SSH environment
 is mounted as `/app` in the Agent container. Keep `upload.directory` set to
-`/home/njason/upload` and `agent.directory` set to `/app`; these settings belong
+`/home/user/upload` and `agent.directory` set to `/app`; these settings belong
 to different filesystem namespaces and are not interchangeable.
 
 ## Configuration
@@ -191,10 +193,10 @@ any existing local settings):
 hardware:
   fpga:
     upload:
-      destination: njason@192.168.1.13
-      directory: /home/njason/upload
+      destination: user@board-host
+      directory: /home/user/upload
     agent:
-      device: "210299730789"
+      device: "<device-id>"
       directory: /app  # Agent-visible destination of the verified upload mount
 tools:
   ssh:
@@ -221,8 +223,8 @@ unrelated task discovery remains available.
 For a one-off override, global options go before the category:
 
 ```bash
-./gpgpu --set hardware.fpga.upload.destination=njason@192.168.1.13 \
-  --set hardware.fpga.upload.directory=/home/njason/upload fpga upload
+./gpgpu --set hardware.fpga.upload.destination=user@board-host \
+  --set hardware.fpga.upload.directory=/home/user/upload fpga upload
 ```
 
 Local paths follow `paths.build.root`, `hardware.vivado.top`,

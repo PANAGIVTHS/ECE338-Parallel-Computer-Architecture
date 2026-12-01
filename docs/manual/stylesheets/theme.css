@@ -1,0 +1,186 @@
+/* The theme of the manual, matching the project's landing page: charcoal,
+ * one gold accent, and small upper-case monospace labels.
+ * Set in docs/zensical.toml: palette primary and accent "custom", extra_css. */
+
+:root {
+  --gpgpu-gold: #e9b949;
+  --gpgpu-gold-strong: #f3c95e;
+  --gpgpu-ink: #18191c;          /* header and code, in both schemes */
+  --gpgpu-label: 0.08em;         /* letter spacing of the labels */
+
+  --md-primary-fg-color: var(--gpgpu-ink);
+  --md-primary-fg-color--light: #2a2b30;
+  --md-primary-fg-color--dark: #101113;
+  --md-primary-bg-color: #ecebe7;
+  --md-primary-bg-color--light: #ecebe7b3;
+  --md-accent-fg-color: var(--gpgpu-gold);
+  --md-accent-fg-color--transparent: #e9b9491f;
+  --md-accent-bg-color: var(--gpgpu-ink);
+}
+
+/* Light: warm paper, with a darker gold that stays readable on it */
+[data-md-color-scheme="default"] {
+  --md-default-bg-color: #f6f4ef;
+  --md-default-fg-color: #18191ce0;
+  --md-default-fg-color--light: #18191c99;
+  --md-default-fg-color--lighter: #18191c52;
+  --md-default-fg-color--lightest: #18191c14;
+  --md-typeset-color: #1f2024;
+  --md-typeset-a-color: #9a6c06;
+  --md-code-bg-color: #ebe8e0;
+  --md-code-fg-color: #2a2b30;
+}
+
+/* Dark: the landing page */
+[data-md-color-scheme="slate"] {
+  --md-hue: 225;
+  --md-default-bg-color: #1e1f23;
+  --md-default-bg-color--light: #1e1f23b3;
+  --md-default-fg-color: #ecebe7de;
+  --md-default-fg-color--light: #ecebe799;
+  --md-default-fg-color--lighter: #ecebe752;
+  --md-default-fg-color--lightest: #ecebe714;
+  --md-typeset-color: #d9d8d3;
+  --md-typeset-a-color: var(--gpgpu-gold);
+  --md-code-bg-color: #16171a;
+  --md-code-fg-color: #d9d8d3;
+  --md-footer-bg-color: #16171a;
+  --md-footer-bg-color--dark: #121215;
+}
+
+/* Header and tabs: dark in both schemes, labels in monospace capitals */
+.md-header,
+.md-tabs {
+  background-color: var(--gpgpu-ink);
+  color: #ecebe7;
+}
+.md-header {
+  box-shadow: none;
+  border-bottom: 1px solid #ffffff14;
+}
+.md-header__title,
+.md-tabs__link {
+  font-family: var(--md-code-font-family);
+  letter-spacing: var(--gpgpu-label);
+}
+.md-header__title {
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.md-header__button.md-logo {
+  color: var(--gpgpu-gold);
+}
+.md-tabs__link {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+.md-tabs__item--active .md-tabs__link {
+  color: var(--gpgpu-gold);
+  opacity: 1;
+}
+.md-tabs__link:hover {
+  color: var(--gpgpu-gold-strong);
+}
+.md-tabs__item--active {
+  border-bottom-color: var(--gpgpu-gold);
+}
+
+/* The search button sits on the dark header in both schemes */
+.md-header .md-search__button {
+  color: #ecebe7;
+  background-color: #ffffff12;
+  border-radius: 0.2rem;
+}
+.md-header .md-search__button:is(:hover, :focus) {
+  color: #ecebe7;
+  background-color: #ffffff24;
+}
+.md-header .md-search__button::before {
+  background-color: #ecebe7;
+}
+.md-header .md-search__button::after {
+  background: #ffffff1f;
+}
+
+/* Side navigation: section titles as labels, the current page in gold */
+.md-nav__title,
+.md-nav--primary .md-nav__item--section > .md-nav__link {
+  font-family: var(--md-code-font-family);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: var(--gpgpu-label);
+  text-transform: uppercase;
+  color: var(--md-default-fg-color--light);
+}
+.md-nav--primary .md-nav__item .md-nav__link--active {
+  color: var(--md-typeset-a-color);
+}
+
+/* Headings: tight and heavy, like the landing page's titles */
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.md-typeset h1 {
+  font-size: 2.4em;
+  line-height: 1.1;
+}
+.md-typeset h2 {
+  padding-top: 0.6em;
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+}
+
+/* Code: the board's black, with a thin edge */
+.md-typeset pre > code,
+.md-typeset :not(pre) > code {
+  border-radius: 0.2rem;
+}
+.md-typeset pre {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.25rem;
+}
+
+/* Tables: header row as labels */
+.md-typeset table:not([class]) {
+  border-radius: 0.25rem;
+  font-size: 0.72rem;
+}
+.md-typeset table:not([class]) th {
+  font-family: var(--md-code-font-family);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: var(--gpgpu-label);
+  text-transform: uppercase;
+  color: var(--md-default-fg-color--light);
+}
+
+/* Notes (block quotes): a gold edge on a raised panel */
+.md-typeset blockquote {
+  border-left: 0.2rem solid var(--gpgpu-gold);
+  background-color: var(--md-accent-fg-color--transparent);
+  color: var(--md-typeset-color);
+  padding: 0.4rem 0.8rem;
+  border-radius: 0 0.2rem 0.2rem 0;
+}
+
+/* Images, such as photos of the display */
+.md-typeset img {
+  border-radius: 0.25rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+}
+
+/* Footer */
+.md-footer {
+  background-color: var(--gpgpu-ink);
+}
+.md-footer__title,
+.md-footer__direction {
+  font-family: var(--md-code-font-family);
+  letter-spacing: var(--gpgpu-label);
+}
+.md-footer__direction {
+  text-transform: uppercase;
+}
