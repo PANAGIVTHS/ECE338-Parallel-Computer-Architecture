@@ -152,15 +152,22 @@ module BRAMBackend
     //& READ-DATA ROUTING
     //& =============================================
 
-    //! Steer the delayed BRAM output back to the specific requester that requested it
+    //! Every requester sees every port's delayed output, and which port (if
+    //! any) holds its load; the requester selects. The lowest port wins.
+    word_t [BRAM_PORTS-1:0] port_rdata;
+    assign port_rdata = {port_b.rdata, port_a.rdata};
+
     for (genvar g = 0; g < NUM_REQ; g = g + 1) begin : routing
+        assign bram_if[g].port_rdata = port_rdata;
+
         always_comb begin
-            if (busy[0] && owners[0] == g[IDX_W-1:0]) begin
-                bram_if[g].rdata = port_a.rdata;
-            end else if (busy[1] && owners[1] == g[IDX_W-1:0]) begin
-                bram_if[g].rdata = port_b.rdata;
-            end else begin
-                bram_if[g].rdata = '0;
+            bram_if[g].owns = 1'b0;
+            bram_if[g].port = '0;
+            for (int p = BRAM_PORTS - 1; p >= 0; p--) begin
+                if (busy[p] && owners[p] == g[IDX_W-1:0]) begin
+                    bram_if[g].owns = 1'b1;
+                    bram_if[g].port = bram_port_t'(p);
+                end
             end
         end
     end

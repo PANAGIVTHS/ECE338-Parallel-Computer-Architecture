@@ -97,6 +97,7 @@ module MemorySubsystem
             .i_rsp_ready(rsp_ready[i]),
             .req(req[i]),
             .rsp(memory_if[i].rsp),
+            .o_rsp_rdata_valid(memory_if[i].rsp_rdata_valid),
             .bram_if(bram_if[i]),
             .ddr_if(ddr_if[i]),
             .i_ddr_rd_beat(ddr_rd_beat),

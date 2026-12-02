@@ -11,6 +11,8 @@ interface MemorySubsystemInterface;
     logic rsp_valid;
     logic rsp_ready;
     mem_rsp_t rsp;
+    // rsp.rdata holds a load's data (else it is undefined, also with rsp_valid)
+    logic rsp_rdata_valid;
 
     modport requester (
         output req_valid,
@@ -19,7 +21,8 @@ interface MemorySubsystemInterface;
 
         input req_ready,
         input rsp_valid,
-        input rsp
+        input rsp,
+        input rsp_rdata_valid
     );
 
     modport responder (
@@ -29,7 +32,8 @@ interface MemorySubsystemInterface;
 
         output req_ready,
         output rsp_valid,
-        output rsp
+        output rsp,
+        output rsp_rdata_valid
     );
 
 endinterface

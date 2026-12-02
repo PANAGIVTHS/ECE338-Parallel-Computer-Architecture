@@ -225,7 +225,9 @@ module GPGPU
     assign host_req.size = MEM_SIZE_WORD;
     assign host_req.wdata = host_dmem_if.wdata;
     assign host_req.wstrb = host_dmem_if.wen ? '1 : '0; // host does full-word writes
-    assign host_dmem_if.rdata = dmem_if[0].rsp.rdata;
+    // rdata is undefined unless it holds a load's data; the host captures it
+    // without a valid, so it reads 0 then, as from an idle memory port.
+    assign host_dmem_if.rdata = dmem_if[0].rsp_rdata_valid ? dmem_if[0].rsp.rdata : '0;
  
     // Slot 0: SMX while not idle, host while idle. Slots 1..N-1: SMX only.
     // While idle the subsystem belongs to the host: SMX requests left over
@@ -240,6 +242,7 @@ module GPGPU
             assign smx_dmem_if[0].req_ready = o_core_running & dmem_if[0].req_ready;
             assign smx_dmem_if[0].rsp_valid = o_core_running & dmem_if[0].rsp_valid;
             assign smx_dmem_if[0].rsp = dmem_if[0].rsp;
+            assign smx_dmem_if[0].rsp_rdata_valid = o_core_running & dmem_if[0].rsp_rdata_valid;
         end else begin : g_core_only
             assign dmem_if[i].req_valid = ~o_core_idle & smx_dmem_if[i].req_valid;
             assign dmem_if[i].req = smx_dmem_if[i].req;
@@ -247,6 +250,7 @@ module GPGPU
             assign smx_dmem_if[i].req_ready = dmem_if[i].req_ready;
             assign smx_dmem_if[i].rsp_valid = dmem_if[i].rsp_valid;
             assign smx_dmem_if[i].rsp = dmem_if[i].rsp;
+            assign smx_dmem_if[i].rsp_rdata_valid = dmem_if[i].rsp_rdata_valid;
         end
     end
 
