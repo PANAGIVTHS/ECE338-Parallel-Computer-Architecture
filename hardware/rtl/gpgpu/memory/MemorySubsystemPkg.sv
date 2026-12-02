@@ -15,6 +15,7 @@ package MemorySubsystemPkg;
 
     // Accesses the BRAM data memory issues per cycle at most: its two ports
     (* host *) localparam int unsigned BRAM_PORTS = 2;
+    typedef logic [(BRAM_PORTS > 1 ? $clog2(BRAM_PORTS) : 1)-1:0] bram_port_t;
 
     // One bit per non-OK status code: bit k-1 is ST code k (fault reporting).
     localparam int unsigned MEM_STATUS_KINDS = (1 << $bits(mem_status_t)) - 1;

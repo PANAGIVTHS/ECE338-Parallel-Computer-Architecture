@@ -1,4 +1,5 @@
 module PortController
+    import gpu_pkg::*;
     import MemorySubsystemPkg::*;
     import DDRBackendPkg::*;
     import AXI4FullPkg::*;
@@ -16,6 +17,7 @@ module PortController
     output logic o_req_ready,
     output logic o_rsp_valid,
     output mem_rsp_t rsp,
+    output logic o_rsp_rdata_valid, // rsp.rdata holds a load's data
 
     BRAMBackendInterface.requester bram_if,
     DDRBackendInterface.requester ddr_if,
@@ -131,9 +133,26 @@ module PortController
         endcase
     end
 
+    //! Load data, from the BRAM ports or the words of the DDR read beat
+    localparam int unsigned DDR_WORDS = $bits(beat_rdata_t) / $bits(word_t);
+    localparam int unsigned RDATA_SOURCES = BRAM_PORTS + DDR_WORDS;
+    typedef logic [$clog2(RDATA_SOURCES)-1:0] rdata_sel_t;
+
+    // One mux over all sources, its select computed once: rsp.rdata is
+    // defined only while o_rsp_rdata_valid, so there is no 0 default.
+    word_t [RDATA_SOURCES-1:0] rdata_source;
+    rdata_sel_t rdata_sel;
+    word_t load_rdata;
+    assign rdata_source = {i_ddr_rd_beat, bram_if.port_rdata};
+    assign rdata_sel = (current_state == DDR_RD)
+        ? rdata_sel_t'(BRAM_PORTS) + rdata_sel_t'(word_sel_of(req.addr))
+        : rdata_sel_t'(bram_if.port);
+    assign load_rdata = rdata_source[rdata_sel];
+    assign o_rsp_rdata_valid = (current_state == DDR_RD) || (current_state == BRAM_RD && bram_if.owns);
+
     always_comb begin
         o_rsp_valid = '0;
-        rsp.rdata = '0;
+        rsp.rdata = load_rdata;
         rsp.status = ST_OK;
         bram_if.take = '0;
         ddr_if.rd_member = '0;
@@ -144,12 +163,10 @@ module PortController
         case (current_state)
             BRAM_RD: begin
                 bram_if.take = i_rsp_ready;
-                rsp.rdata = bram_if.rdata;
                 o_rsp_valid = 1'b1;
             end
 
             DDR_RD: begin
-                rsp.rdata = i_ddr_rd_beat[word_sel_of(req.addr)];
                 rsp.status = axiToMemStatus(i_ddr_rd_resp);
                 o_rsp_valid = ddr_if.rd_sel;
                 ddr_if.rd_take = ddr_if.rd_sel & i_rsp_ready;
