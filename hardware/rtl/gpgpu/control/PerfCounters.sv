@@ -185,10 +185,100 @@ module PerfCounters
     end
 
     //& =============================================
-    //& Counters
+    //& Counter groups
+    //& =============================================
+    //! In every run cycle at most one member of a group counts, and only by 1:
+    //! the core is in one state and the warp in one leaf (RUN), and each
+    //! channel's valid/ready pair is in one combination (AW, W, AR, R).
+    //! A group shares one incrementer and keeps its counts in LUTRAM.
+    if (NUM_WARPS != 1) begin : g_group_warps_check
+        $fatal(1, "The RUN counter group holds one warp's leaves; NUM_WARPS is %0d", NUM_WARPS);
+    end
+
+    typedef enum logic [2:0] {
+        GRP_NONE,
+        GRP_RUN,
+        GRP_AW,
+        GRP_W,
+        GRP_AR,
+        GRP_R,
+        GRP_COUNT
+    } perf_grp_t;
+
+    localparam int unsigned GRP_MAX = int'(PERF_WARP_LEAF_COUNT) + 2;
+    localparam int unsigned GRP_SIZE [GRP_COUNT] = '{0, GRP_MAX, 3, 4, 3, 4};
+    typedef logic [$clog2(GRP_MAX)-1:0] grp_member_t;
+
+    //! Warp0's leaves at their own index, then RESET and DRAIN
+    typedef struct packed {
+        perf_grp_t grp;
+        grp_member_t member;
+    } grp_slot_t;
+
+    function automatic grp_slot_t group_of(perf_global_t id);
+        case (id)
+            PERF_RUN_RESET:   return '{GRP_RUN, grp_member_t'(PERF_WARP_LEAF_COUNT)};
+            PERF_RUN_DRAIN:   return '{GRP_RUN, grp_member_t'(int'(PERF_WARP_LEAF_COUNT) + 1)};
+
+            PERF_AW_TRANSFER: return '{GRP_AW, grp_member_t'(0)};
+            PERF_AW_BLOCKED:  return '{GRP_AW, grp_member_t'(1)};
+            PERF_AW_IDLE:     return '{GRP_AW, grp_member_t'(2)};
+
+            PERF_W_TRANSFER:  return '{GRP_W, grp_member_t'(0)};
+            PERF_W_BLOCKED:   return '{GRP_W, grp_member_t'(1)};
+            PERF_W_WAIT_AW:   return '{GRP_W, grp_member_t'(2)};
+            PERF_W_IDLE:      return '{GRP_W, grp_member_t'(3)};
+
+            PERF_AR_TRANSFER: return '{GRP_AR, grp_member_t'(0)};
+            PERF_AR_BLOCKED:  return '{GRP_AR, grp_member_t'(1)};
+            PERF_AR_IDLE:     return '{GRP_AR, grp_member_t'(2)};
+
+            PERF_R_TRANSFER:  return '{GRP_R, grp_member_t'(0)};
+            PERF_R_BLOCKED:   return '{GRP_R, grp_member_t'(1)};
+            PERF_R_WAIT:      return '{GRP_R, grp_member_t'(2)};
+            PERF_R_IDLE:      return '{GRP_R, grp_member_t'(3)};
+
+            default:          return '{GRP_NONE, grp_member_t'(0)};
+        endcase
+    endfunction
+
+    logic [GRP_MAX-1:0] grp_inc [GRP_COUNT];
+
+    always_comb begin
+        for (int unsigned g = 0; g < GRP_COUNT; g++) begin
+            grp_inc[g] = '0;
+        end
+        for (int unsigned c = 0; c < PERF_GLOBAL_COUNT; c++) begin
+            if (group_of(perf_global_t'(c)).grp != GRP_NONE) begin
+                grp_inc[group_of(perf_global_t'(c)).grp][group_of(perf_global_t'(c)).member] = global_inc[c][0];
+            end
+        end
+        for (int unsigned l = 0; l < PERF_WARP_LEAF_COUNT; l++) begin
+            grp_inc[GRP_RUN][l] = warp_inc[0][l][0];
+        end
+    end
+
+    grp_member_t grp_raddr [GRP_COUNT];
+    perf_count_t grp_rdata [GRP_COUNT];
+
+    for (genvar g = int'(GRP_RUN); g < int'(GRP_COUNT); g++) begin : g_groups
+        PerfCounterGroup #(
+            .N(GRP_SIZE[g])
+        ) group (
+            .clk(clk),
+            .rst_n(rst_n),
+            .i_first(run_first),
+            .i_in_run(in_run),
+            .i_inc(grp_inc[g][GRP_SIZE[g]-1:0]),
+            .i_raddr(grp_raddr[g][$clog2(GRP_SIZE[g])-1:0]),
+            .o_rdata(grp_rdata[g])
+        );
+    end
+
+    //& =============================================
+    //& Counters outside the groups
     //& =============================================
     perf_count_t global_count [PERF_GLOBAL_COUNT];
-    perf_count_t warp_count [NUM_WARPS][PERF_WARP_LEAF_COUNT];
 
     function automatic perf_count_t next_count(perf_count_t count, inc_t inc, logic first, logic counting);
         if (first) return perf_count_t'(inc);
@@ -196,24 +286,36 @@ module PerfCounters
         return count;
     endfunction
 
+`ifndef SYNTHESIS
+    //! A counter's value, as the host reads it (for testbench probes)
+    function automatic perf_count_t group_value(perf_grp_t grp, grp_member_t member);
+        case (grp)
+            GRP_RUN: return g_groups[GRP_RUN].group.value(member);
+            GRP_AW:  return g_groups[GRP_AW].group.value(member);
+            GRP_W:   return g_groups[GRP_W].group.value(member);
+            GRP_AR:  return g_groups[GRP_AR].group.value(member);
+            GRP_R:   return g_groups[GRP_R].group.value(member);
+            default: return '0;
+        endcase
+    endfunction
+
+    function automatic perf_count_t global_value(int unsigned c);
+        grp_slot_t slot = group_of(perf_global_t'(c));
+        return (slot.grp != GRP_NONE) ? group_value(slot.grp, slot.member) : global_count[c];
+    endfunction
+
+    function automatic perf_count_t warp_value(int unsigned leaf);
+        return group_value(GRP_RUN, grp_member_t'(leaf));
+    endfunction
+`endif
+
+    // A grouped counter's entry here stays 0 and is never read.
     always_ff @(posedge clk) begin
-        if (!rst_n) begin
-            for (int unsigned c = 0; c < PERF_GLOBAL_COUNT; c++) begin
+        for (int unsigned c = 0; c < PERF_GLOBAL_COUNT; c++) begin
+            if (!rst_n || group_of(perf_global_t'(c)).grp != GRP_NONE) begin
                 global_count[c] <= '0;
-            end
-            for (int unsigned w = 0; w < NUM_WARPS; w++) begin
-                for (int unsigned l = 0; l < PERF_WARP_LEAF_COUNT; l++) begin
-                    warp_count[w][l] <= '0;
-                end
-            end
-        end else begin
-            for (int unsigned c = 0; c < PERF_GLOBAL_COUNT; c++) begin
+            end else begin
                 global_count[c] <= next_count(global_count[c], global_inc[c], run_first, in_run);
-            end
-            for (int unsigned w = 0; w < NUM_WARPS; w++) begin
-                for (int unsigned l = 0; l < PERF_WARP_LEAF_COUNT; l++) begin
-                    warp_count[w][l] <= next_count(warp_count[w][l], warp_inc[w][l], run_first, in_run);
-                end
             end
         end
     end
@@ -241,18 +343,34 @@ module PerfCounters
     assign word_aligned = i_addr[$clog2(BYTES_PER_WORD)-1:0] == '0;
     assign hi_word = i_addr[SLOT_LSB-1:0] == PERF_HI_OFFSET[SLOT_LSB-1:0];
 
+    logic in_global, in_warp;
+    grp_slot_t global_grp;
+    assign in_global = word_aligned && i_addr >= PERF_GLOBAL_BASE && i_addr < PERF_WARP_BASE;
+    assign in_warp = word_aligned && i_addr >= PERF_WARP_BASE && i_addr < PERF_BASE + PERF_SIZE;
+    assign global_grp = group_of(perf_global_t'(global_slot));
+
+    // Every group reads the host slot's member; only the slot's own group is selected.
+    always_comb begin
+        for (int unsigned g = 0; g < GRP_COUNT; g++) begin
+            grp_raddr[g] = global_grp.member;
+        end
+        if (!in_global) begin
+            grp_raddr[GRP_RUN] = grp_member_t'(warp_slot);
+        end
+    end
+
     always_comb begin
         o_hit = 1'b0;
         selected = '0;
-        if (word_aligned && i_addr >= PERF_GLOBAL_BASE && i_addr < PERF_WARP_BASE) begin
+        if (in_global) begin
             if (global_slot < PERF_GLOBAL_COUNT) begin
                 o_hit = 1'b1;
-                selected = global_count[global_slot];
+                selected = (global_grp.grp != GRP_NONE) ? grp_rdata[global_grp.grp] : global_count[global_slot];
             end
-        end else if (word_aligned && i_addr >= PERF_WARP_BASE && i_addr < PERF_BASE + PERF_SIZE) begin
+        end else if (in_warp) begin
             if (warp_bank < NUM_WARPS && warp_slot < PERF_WARP_LEAF_COUNT) begin
                 o_hit = 1'b1;
-                selected = warp_count[warp_bank][warp_slot];
+                selected = grp_rdata[GRP_RUN];
             end
         end
     end

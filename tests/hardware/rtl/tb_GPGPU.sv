@@ -258,17 +258,17 @@ module tb_GPGPU_smx_only
                 longint unsigned leaf_sum, running;
                 PerfPkg::perf_warp_leaf_t leaf;
                 for (int unsigned c = 0; c < PerfPkg::PERF_GLOBAL_COUNT; c++)
-                    global_count[c] = UUT.perf.global_count[c];
+                    global_count[c] = UUT.perf.global_value(c);
                 leaf_sum = 0;
                 running = global_count[PerfPkg::PERF_KERNEL_CYCLES]
                         - global_count[PerfPkg::PERF_RUN_RESET]
                         - global_count[PerfPkg::PERF_RUN_DRAIN];
                 $write("  [PERF] RUNNING %0d:", running);
                 for (int unsigned l = 0; l < PerfPkg::PERF_WARP_LEAF_COUNT; l++) begin
-                    leaf_sum += UUT.perf.warp_count[0][l];
+                    leaf_sum += UUT.perf.warp_value(l);
                     leaf = PerfPkg::perf_warp_leaf_t'(l);
-                    if (UUT.perf.warp_count[0][l] != 0)
-                        $write(" %s=%0d", leaf.name(), UUT.perf.warp_count[0][l]);
+                    if (UUT.perf.warp_value(l) != 0)
+                        $write(" %s=%0d", leaf.name(), UUT.perf.warp_value(l));
                 end
                 $write("\n");
                 if (leaf_sum != running) begin
