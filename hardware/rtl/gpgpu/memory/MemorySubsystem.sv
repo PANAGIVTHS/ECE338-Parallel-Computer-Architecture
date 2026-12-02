@@ -57,6 +57,10 @@ module MemorySubsystem
     if (!map_disjoint()) begin : g_map_overlap_check
         $fatal(1, "Memory map regions (DMEM, FB0, FB1, GMEM) must not overlap");
     end
+
+    if (!map_windowed()) begin : g_map_window_check
+        $fatal(1, "Every memory region base must be a multiple of its size rounded up to a power of two");
+    end
     
     // Request expansions
     mem_req_t [NUM_REQ-1:0] req;
