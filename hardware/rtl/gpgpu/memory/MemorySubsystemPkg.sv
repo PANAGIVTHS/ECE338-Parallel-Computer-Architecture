@@ -62,8 +62,20 @@ package MemorySubsystemPkg;
         mem_status_t status;
     } decode_t;
 
-    function automatic logic in_range(word_t a, base, size);
-        return (a >= base) && (a - base < size);
+    //! Find window of a region (the smallest power of two >= its size).
+    function automatic word_t window_mask(int unsigned size);
+        for (int i = 0; i < XLEN; i++)
+            if ((longint'(1) << i) >= longint'(size)) return word_t'((longint'(1) << i) - 1);
+        return '1;
+    endfunction
+
+    //! Window masks 
+    localparam word_t DMEM_WINDOW = window_mask(DMEM_SIZE);
+    localparam word_t FB_WINDOW   = window_mask(FB_SIZE);
+    localparam word_t GMEM_WINDOW = window_mask(GMEM_SIZE);
+
+    function automatic logic in_window(word_t a, word_t base, word_t size, word_t window);
+        return ((a & ~window) == base) && ((a & window) < size);
     endfunction
 
     // Every access must be aligned to its own size.
@@ -86,14 +98,14 @@ package MemorySubsystemPkg;
 
         if (is_misaligned(addr, size))
             d.status = ST_MISALIGNED;
-        else if (in_range(addr, DMEM_BASE, DMEM_SIZE))
+        else if (in_window(addr, DMEM_BASE, DMEM_SIZE, DMEM_WINDOW))
             d.target = TGT_BRAM;
-        else if (in_range(addr, FB0_BASE, FB_SIZE) || in_range(addr, FB1_BASE, FB_SIZE)) begin
+        else if (in_window(addr, FB0_BASE, FB_SIZE, FB_WINDOW) || in_window(addr, FB1_BASE, FB_SIZE, FB_WINDOW)) begin
             if (write)
                 d.target = TGT_DDR;
             else
                 d.status = ST_PERMISSION;
-        end else if (in_range(addr, GMEM_BASE, GMEM_SIZE))
+        end else if (in_window(addr, GMEM_BASE, GMEM_SIZE, GMEM_WINDOW))
             d.target = TGT_DDR;
         else
             d.status = ST_UNMAPPED;
@@ -142,6 +154,12 @@ package MemorySubsystemPkg;
             && disjoint(FB0_BASE, FB_SIZE, FB1_BASE, FB_SIZE)
             && disjoint(FB0_BASE, FB_SIZE, GMEM_BASE, GMEM_SIZE)
             && disjoint(FB1_BASE, FB_SIZE, GMEM_BASE, GMEM_SIZE);
+    endfunction
+
+    //! Make sure every region base sits on its window boundary.
+    function automatic bit map_windowed();
+        return ((DMEM_BASE & DMEM_WINDOW) == 0) && ((FB0_BASE & FB_WINDOW) == 0)
+            && ((FB1_BASE & FB_WINDOW) == 0) && ((GMEM_BASE & GMEM_WINDOW) == 0);
     endfunction
 
 endpackage
