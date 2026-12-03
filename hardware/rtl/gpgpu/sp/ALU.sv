@@ -5,8 +5,6 @@ module ALU
     input word_t i_operand_a,
     input word_t i_operand_b,
     input alu_op_t i_alu_op,
-    input logic i_mul_valid,
-    input word_t i_mul_res,
     output word_t o_alu_out,
     output logic o_alu_zero
 );
@@ -38,24 +36,20 @@ module ALU
     assign shift_out = word_t'($signed({shift_fill, shift_in}) >>> i_operand_b[4:0]);
 
     always_comb begin
-        if (i_mul_valid) begin
-            o_alu_out = i_mul_res;
-        end else begin
-            case (i_alu_op)
-                ALU_OP_ADD,
-                ALU_OP_SUB: o_alu_out = add_result;
-                ALU_OP_AND: o_alu_out = i_operand_a & i_operand_b;
-                ALU_OP_OR:  o_alu_out = i_operand_a | i_operand_b;
-                ALU_OP_XOR: o_alu_out = i_operand_a ^ i_operand_b;
-                ALU_OP_SLL: o_alu_out = reverse(shift_out);
-                ALU_OP_SRA,
-                ALU_OP_SRL: o_alu_out = shift_out;
-                ALU_OP_SLT: o_alu_out = word_t'(lt_signed);
-                ALU_OP_SLTU: o_alu_out = word_t'(lt_unsigned);
-                ALU_OP_LUI: o_alu_out = i_operand_b;
-                default: o_alu_out = '0;
-            endcase
-        end
+        case (i_alu_op)
+            ALU_OP_ADD,
+            ALU_OP_SUB: o_alu_out = add_result;
+            ALU_OP_AND: o_alu_out = i_operand_a & i_operand_b;
+            ALU_OP_OR:  o_alu_out = i_operand_a | i_operand_b;
+            ALU_OP_XOR: o_alu_out = i_operand_a ^ i_operand_b;
+            ALU_OP_SLL: o_alu_out = reverse(shift_out);
+            ALU_OP_SRA,
+            ALU_OP_SRL: o_alu_out = shift_out;
+            ALU_OP_SLT: o_alu_out = word_t'(lt_signed);
+            ALU_OP_SLTU: o_alu_out = word_t'(lt_unsigned);
+            ALU_OP_LUI: o_alu_out = i_operand_b;
+            default: o_alu_out = '0;
+        endcase
     end
 
     assign o_alu_zero = (o_alu_out == '0);

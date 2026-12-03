@@ -1,49 +1,29 @@
+//! MUL, MULH, MULHSU, MULHU over two pipeline stages, like a load: the
+//! operands enter in EX, the result word leaves in MEM.
+//!
+//! The product is registered at the EX -> MEM boundary (with only an enable,
+//! no reset, so Vivado can place it inside the DSP cascade), and MEM selects
+//! the word. At 40 MHz the whole multiply fits in EX. For a faster clock, split
+//! it here: operand and M registers in EX, the cascade sum in MEM. The ports
+//! and the pipeline around them stay the same.
 module Multiplier
     import gpu_pkg::*;
-    import pipeline_pkg::*;
     import riscv_pkg::*;
-#(
-    parameter int unsigned LATENCY = 3
-)(
+(
     input logic clk,
-    input logic rst,
+
+    //! EX: the operands, taken when i_advance (EX moves to MEM this cycle)
+    input logic i_advance,
     input word_t i_operand_a,
     input word_t i_operand_b,
     input logic [2:0] i_funct3, // FUNCT3_MUL, FUNCT3_MULH, FUNCT3_MULHSU or FUNCT3_MULHU
-    input logic i_global_stall,
-    input mul_stage_t i_stage,
-    output word_t o_result,
-    output mul_stage_t o_stage,
-    output mul_hazard_t o_hazards [0:LATENCY-1]
+
+    //! MEM: the result word
+    output word_t o_result
 );
     typedef logic [2*$bits(word_t)-1:0] product_t;
 
-    (* use_dsp = "yes" *) product_t mul_result [0:LATENCY-1];
-    mul_stage_t mul_stage [0:LATENCY-1];
-
-    initial begin
-        if (LATENCY < 1) $fatal(1, "Multiplier LATENCY must be at least 1");
-    end
-
-    //? =========================
-    //? MUL PIPELINE TRACKING
-    //? =========================
-    always_ff @(posedge clk) begin
-        if (!rst) begin
-            for (int stage = 0; stage < LATENCY; stage++) begin
-                mul_stage[stage] <= '0;
-            end
-        end else if (!i_global_stall) begin
-            mul_stage[0] <= i_stage;
-            for (int stage = 1; stage < LATENCY; stage++) begin
-                mul_stage[stage] <= mul_stage[stage-1];
-            end
-        end
-    end
-
-    //? =========================
-    //? PRODUCT
-    //? =========================
+    //! Signed operands get one sign bit more: 33 x 33 bits covers every variant
     logic a_signed, b_signed;
     assign a_signed = (i_funct3 == FUNCT3_MULH) || (i_funct3 == FUNCT3_MULHSU);
     assign b_signed = (i_funct3 == FUNCT3_MULH);
@@ -55,24 +35,18 @@ module Multiplier
     logic signed [2*$bits(word_t)+1:0] product;
     assign product = a_ext * b_ext;
 
+    //! EX -> MEM
+    (* use_dsp = "yes" *) product_t product_q;
+    logic high_q; // MULH, MULHSU, MULHU: the result is product[63:32]
+
     always_ff @(posedge clk) begin
-        if (!rst) begin
-            for (int stage = 0; stage < LATENCY; stage++) begin
-                mul_result[stage] <= '0;
-            end
-        end else if (!i_global_stall) begin
-            mul_result[0] <= product[$bits(product_t)-1:0];
-            for (int stage = 1; stage < LATENCY; stage++) begin
-                mul_result[stage] <= mul_result[stage-1];
-            end
+        if (i_advance) begin
+            product_q <= product[$bits(product_t)-1:0];
+            high_q <= (i_funct3 != FUNCT3_MUL);
         end
     end
 
-    assign o_stage = mul_stage[LATENCY-1];
-    assign o_result = o_stage.high ? mul_result[LATENCY-1][$bits(product_t)-1 -: $bits(word_t)]
-                                   : mul_result[LATENCY-1][$bits(word_t)-1:0];
-
-    for (genvar stage = 0; stage < LATENCY; stage++) begin : gen_hazards
-        assign o_hazards[stage] = mul_stage[stage].hazard;
-    end
+    //! MEM
+    assign o_result = high_q ? product_q[$bits(product_t)-1 -: $bits(word_t)]
+                             : product_q[$bits(word_t)-1:0];
 endmodule

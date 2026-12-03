@@ -25,31 +25,19 @@ package pipeline_pkg;
     } id_ex_t;
 
     typedef struct packed {
-        logic valid;
-        gpu_pkg::reg_addr_t rd;
-    } mul_hazard_t;
-
-    typedef struct packed {
-        gpu_pkg::pc_t program_counter;
-        mul_hazard_t hazard;
-        logic high; // MULH, MULHSU, MULHU: the result is product[63:32]
-    } mul_stage_t; 
-
-    typedef struct packed {
         gpu_pkg::word_t alu_out;
         gpu_pkg::word_t reg_b;
         gpu_pkg::pc_t program_counter;
         riscv_pkg::opcode_t opcode;
         gpu_pkg::reg_addr_t rd;
         logic [2:0] funct3;
-        logic mul_valid;
+        logic is_mul; // the result comes from the Multiplier in MEM
         logic wen;
         logic exit_requested;
     } ex_mem_t;
 
     typedef struct packed {
         gpu_pkg::reg_addr_t rd;
-        logic is_mul;
         logic is_load;
         gpu_pkg::word_t alu_out;
         logic wen;
