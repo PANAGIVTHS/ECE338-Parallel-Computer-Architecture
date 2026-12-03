@@ -20,7 +20,6 @@ module StreamingProcessor
 
     //! Hazard and Branch feedback
     output sp_feedback_t o_feedback,
-    output mul_hazard_t o_mul_hazards [0:MUL_LATENCY-1],
 
     //! Memory
     MemorySubsystemInterface.requester memory_if,
@@ -32,8 +31,6 @@ module StreamingProcessor
 );
 
     ex_mem_t exmem;
-    mul_stage_t mul_in, mul_out;
-    word_t mul_res;
 
     //! =========================================================================
     //! STAGE 3: EXECUTE
@@ -50,7 +47,7 @@ module StreamingProcessor
     word_t ex_actual_alu_in_a;
     word_t ex_actual_alu_in_b;
     forward_sel_t forward_alu_a, forward_alu_b;
-    logic ex_is_mul, mul_not_ready;
+    logic ex_is_mul;
     mem_wb_t memwb;
     word_t wb_wdata;
 
@@ -111,38 +108,21 @@ module StreamingProcessor
         .i_operand_a(ex_actual_alu_in_a), 
         .i_operand_b(ex_actual_alu_in_b),
         .i_alu_op(i_idex.alu_op), 
-        .i_mul_valid(mul_out.hazard.valid),
-        .i_mul_res(mul_res),
         .o_alu_out(ex_alu_out),
         .o_alu_zero(ex_zero)
     );
 
-    assign mul_in = '{
-        program_counter: i_idex.program_counter,
-        hazard: '{
-            valid: ex_is_mul && (i_idex.rd != '0),
-            rd: ex_is_mul ? i_idex.rd : '0
-        },
-        high: ex_is_mul && (i_idex.funct3 != FUNCT3_MUL)
-    };
+    //! MUL: operands in EX, the result word in MEM (see HazardUnit)
+    word_t mem_mul_result;
 
     (* dont_touch = `DEBUG *)
-    Multiplier #(.LATENCY(MUL_LATENCY)) multiplier (
-        .clk(clk), .rst(rst_n),
+    Multiplier multiplier (
+        .clk(clk),
+        .i_advance(!i_stall),
         .i_operand_a(ex_actual_alu_in_a), .i_operand_b(ex_actual_alu_in_b),
         .i_funct3(i_idex.funct3),
-        .i_global_stall(i_stall), .i_stage(mul_in),
-        .o_result(mul_res), .o_stage(mul_out), .o_hazards(o_mul_hazards)
+        .o_result(mem_mul_result)
     );
-
-    //! Output MUL for Hazard Unit
-    always_comb begin
-        mul_not_ready = ex_is_mul;
-        for (int stage = 1; stage < MUL_LATENCY; stage++) begin
-            mul_not_ready |= o_mul_hazards[stage-1].valid;
-        end
-        mul_not_ready &= !mul_out.hazard.valid;
-    end
 
     assign o_feedback.exit_in_ex = i_idex.is_ecall && (ex_actual_alu_in_a == '0);
 
@@ -183,22 +163,16 @@ module StreamingProcessor
             };
         end else if (i_stall) begin
             // Retain state during memory stall
-        end else if (mul_not_ready) begin
-            exmem <= '{
-                program_counter: INITIAL_PC,
-                opcode: OP_INVALID,
-                default: '0
-            };
         end else begin
             exmem <= '{
                 alu_out: (ex_is_jalr) ? ex_branch_target_addr : ex_alu_out,
                 reg_b: ex_store_data,
-                mul_valid: mul_out.hazard.valid,
-                rd: mul_out.hazard.valid ? mul_out.hazard.rd : i_idex.rd,
+                is_mul: ex_is_mul,
+                rd: i_idex.rd,
                 funct3: i_idex.funct3,
-                opcode: mul_out.hazard.valid ? OP_R_TYPE : i_idex.opcode,
-                wen: mul_out.hazard.valid ? (mul_out.hazard.rd != '0) : (i_idex.wen && i_idex.rd != '0),
-                program_counter: mul_out.hazard.valid ? mul_out.program_counter : i_idex.program_counter,
+                opcode: i_idex.opcode,
+                wen: i_idex.wen && i_idex.rd != '0,
+                program_counter: i_idex.program_counter,
                 exit_requested: o_feedback.exit_in_ex
             };
         end
@@ -282,9 +256,8 @@ module StreamingProcessor
         end else begin
             memwb <= '{
                 rd: exmem.rd,
-                is_mul: exmem.mul_valid,
                 is_load: mem_is_load,
-                alu_out: exmem.alu_out,
+                alu_out: exmem.is_mul ? mem_mul_result : exmem.alu_out,
                 wen: exmem.wen,
                 program_counter: exmem.program_counter,
                 rdata: mem_load_data,

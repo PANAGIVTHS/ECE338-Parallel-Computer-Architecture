@@ -1,6 +1,4 @@
 package alu_pkg;
-    localparam int unsigned MUL_LATENCY = 3;
-
     typedef enum logic [3:0] {
         ALU_OP_ADD = 4'b0000,
         ALU_OP_SUB = 4'b0001,

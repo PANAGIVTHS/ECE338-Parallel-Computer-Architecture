@@ -74,7 +74,7 @@ package PerfPkg;
         PERF_WARP_PIPE_FILL,    // not enabled, decode not yet enabled, or draining after the exit ECALL
         PERF_WARP_BRANCH,       // taken-branch flush
         PERF_WARP_LOAD_USE,     // load-use bubble
-        PERF_WARP_MUL,          // multiplier hazard
+        PERF_WARP_MUL,          // MUL-use bubble: the next instruction reads a MUL's result
         PERF_WARP_ISSUED,       // an instruction moved from ID to EX
 
         PERF_WARP_LEAF_COUNT // number of warp leaves, not a leaf

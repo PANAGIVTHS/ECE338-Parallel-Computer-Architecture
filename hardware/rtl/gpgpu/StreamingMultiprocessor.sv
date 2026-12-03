@@ -48,7 +48,7 @@ module StreamingMultiprocessor
 
     logic ex_branch_taken;
     imem_idx_t ex_beq_target_idx;
-    logic data_hazard, flush, load_use, mul_hazard;
+    logic data_hazard, flush, load_use, mul_use;
     sp_feedback_t sp_feedback [0:NUM_CORES-1];
 
     // Memory stall signal
@@ -98,7 +98,6 @@ module StreamingMultiprocessor
     //! STAGE 2: INSTRUCTION DECODE
     //! =========================================================================
     id_ex_t decoded, idex;
-    logic id_is_mul;
     logic decode_enabled;
 
     always_ff @(posedge clk) begin
@@ -114,8 +113,6 @@ module StreamingMultiprocessor
         .i_program_counter(ifid_program_counter),
         .o_decoded(decoded)
     );
-
-    assign id_is_mul = (decoded.opcode == OP_R_TYPE) && (decoded.imm_31_25 == FUNCT7_MULDIV);
 
     //* =========================================================================
     //* PIPELINE REGISTER 2: INSTRUCTION DECODE -> EXECUTE (Feeds into SP)
@@ -142,25 +139,20 @@ module StreamingMultiprocessor
     logic sm_ex_is_load;
     assign sm_ex_is_load = (idex.opcode == OP_LW && idex.instr_type == INSTR_TYPE_I);
     logic sm_ex_is_mul;
-    assign sm_ex_is_mul = (idex.opcode == OP_R_TYPE) && (idex.imm_31_25 == FUNCT7_MULDIV);
-    
-    //! SP wires
-    mul_hazard_t sp_mul_hazards [0:NUM_CORES-1][0:MUL_LATENCY-1];
+    assign sm_ex_is_mul = (idex.opcode == OP_R_TYPE) && (idex.imm_31_25 == FUNCT7_MULDIV) && !idex.funct3[2];
 
-    HazardUnit #(.MUL_LATENCY(MUL_LATENCY)) hazardUnit (
+    HazardUnit hazardUnit (
         .i_id_rs1(decoded.rs1),
         .i_id_rs2(decoded.rs2),
         .i_idex_rd(idex.rd),
         .i_ex_is_load(sm_ex_is_load),
         .i_ex_is_mul(sm_ex_is_mul),
-        .i_id_is_mul(id_is_mul),
-        .i_mul(sp_mul_hazards[0]),
         .i_branch_taken(ex_branch_taken),
         .i_id_instr_type(decoded.instr_type),
         .o_data_hazard(data_hazard),
         .o_flush(flush),
         .o_load_use(load_use),
-        .o_mul_hazard(mul_hazard)
+        .o_mul_use(mul_use)
     );
 
     //& ===============
@@ -268,7 +260,7 @@ module StreamingMultiprocessor
             o_perf_leaf[0] = PERF_WARP_BRANCH;
         end else if (load_use) begin
             o_perf_leaf[0] = PERF_WARP_LOAD_USE;
-        end else if (mul_hazard) begin
+        end else if (mul_use) begin
             o_perf_leaf[0] = PERF_WARP_MUL;
         end else begin
             o_perf_leaf[0] = PERF_WARP_ISSUED;
@@ -290,7 +282,6 @@ module StreamingMultiprocessor
 
                 //! Feedback wires Hazard & PC
                 .o_feedback(sp_feedback[i]),
-                .o_mul_hazards(sp_mul_hazards[i]),
 
                 //! Memory
                 .memory_if(memory_bus[i]),
